@@ -1,0 +1,241 @@
+#!/bin/zsh -f
+# The scheduled sampler runs every five minutes. Recovery is opt-in.
+umask 077
+STATE_DIR="$HOME/Library/Application Support/perfwatch"
+LOG_FILE="$HOME/Library/Logs/perfwatch.log"
+RUN_INTERVAL_MIN=5      # keep in sync with StartInterval in local.perfwatch.plist
+CPU_THRESHOLD=80        # percent of one core
+CPU_STRIKES=3           # consecutive runs above the threshold before alerting
+FSEVENTSD_MAX_MB=2048
+FSEVENTSD_CPU_STRIKES=6 # restart fseventsd after about 30 minutes above CPU_THRESHOLD
+# Dev server commands: wrangler dev, astro dev, vite, next dev, bun run ... dev.
+DEV_SERVER_PATTERN='(wrangler|wrangler\.js|astro|astro\.mjs|vite|next|nuxt) dev( |$)|bun run .* dev( |$)|/\.bin/vite( |$)'
+DISK_MIN_GB=40
+DOCKER=${PERFWATCH_DOCKER_BIN:-/usr/local/bin/docker}
+DOCKER_IDLE_CPU=5        # a container below this percent of one core counts as idle
+DOCKER_IDLE_HOURS=24     # stop a compose project or container idle this long
+DOCKER_RESTART_LOOP=10   # restarts after which a restarting container is stopped
+ALERT_COOLDOWN_SEC=3600 # minimum gap between repeats of the same alert
+STALL_LOG_SEC=2         # log a stall when the 1-second heartbeat takes this long
+STALL_ALERT_SEC=5       # notify when a stall lasts this long
+STALL_ALERT_COOLDOWN_SEC=600
+
+mkdir -p "${LOG_FILE:h}" "$STATE_DIR/strikes" "$STATE_DIR/alerts"
+if [[ -z $1 && -f $LOG_FILE ]] && (( $(stat -f %z "$LOG_FILE") > 1048576 )); then
+  mv -f "$LOG_FILE" "$LOG_FILE.1"
+fi
+
+log() {
+  print -r -- "$(date '+%F %T') $*" >> "$LOG_FILE"
+}
+
+notify() {
+  local key=$1
+  local message=${2//[\"\\]/}
+  local cooldown=${3:-$ALERT_COOLDOWN_SEC}
+  local stamp_file="$STATE_DIR/alerts/$key"
+  local now=$(date +%s)
+  if [[ -f $stamp_file ]] && (( now - $(<"$stamp_file") < cooldown )); then
+    return 0
+  fi
+  print $now > "$stamp_file"
+  log "ALERT $message"
+  osascript -e "display notification \"$message\" with title \"Perf watch\""
+}
+
+# Prints the child processes of a PID, their children, and so on.
+descendants() {
+  local child
+  for child in $(pgrep -P $1); do
+    print $child
+    descendants $child
+  done
+}
+
+# Logs a stall with what was using CPU and memory right after it, and notifies
+# for long ones. kind is STALL (nothing on the Mac could run) or UI_STALL
+# (the screen froze); description starts the notification text.
+record_stall() {
+  local kind=$1 stall_sec=$2 description=$3 top_cpu swap_used
+  (( stall_sec >= STALL_LOG_SEC )) || return 0
+  top_cpu=$(ps -Ao pcpu=,comm= -r | head -n 3 | awk '{cpu = $1; $1 = ""; name = $0; sub(/.*\//, "", name); printf "%s %s%%, ", name, cpu}')
+  swap_used=$(sysctl -n vm.swapusage | awk '{print $6}')
+  log "$kind ${stall_sec}s | pressure $(sysctl -n kern.memorystatus_vm_pressure_level) | swap used $swap_used | top: ${top_cpu%, }"
+  if (( stall_sec >= STALL_ALERT_SEC )); then
+    notify "${(L)kind}" "$description for ${stall_sec} seconds. Busiest afterwards: ${top_cpu%, }" $STALL_ALERT_COOLDOWN_SEC
+  fi
+}
+
+# A timer that should fire every second but fires late means nothing on the
+# Mac could run, which is what a freeze is.
+run_heartbeat() {
+  zmodload zsh/datetime zsh/zselect
+  local last_tick=$EPOCHREALTIME now gap wake_sec
+  while true; do
+    zselect -t 100  # wait one second (in hundredths) without starting a process
+    now=$EPOCHREALTIME
+    gap=$(( now - last_tick ))
+    if (( gap >= STALL_LOG_SEC )); then
+      # The timer also fires late after the Mac wakes from sleep, which is not a freeze.
+      wake_sec=$(sysctl -n kern.waketime | awk '{gsub(/,/, "", $4); print $4}')
+      if (( wake_sec < last_tick )); then
+        record_stall STALL $(printf '%.1f' $gap) "The Mac froze"
+      fi
+    fi
+    last_tick=$now
+  done
+}
+
+if [[ $1 == heartbeat ]]; then
+  run_heartbeat
+fi
+if [[ $1 == ui-stall ]]; then
+  record_stall UI_STALL $2 "The screen froze"
+  exit
+fi
+
+# The first top sample has no CPU baseline, so keep only the second one.
+sample=$(top -l 2 -s 3 -o cpu -n 12 -stats pid,cpu,command | awk '/^Processes:/ {n++} n == 2')
+process_lines=$(print -r -- "$sample" | awk '$1 ~ /^[0-9]+$/ && $3 != "top"')
+
+# CPU: alert when the same PID stays above the threshold for CPU_STRIKES runs.
+typeset -A hot_cpu
+typeset -A hot_name
+while read -r pid cpu name; do
+  hot_cpu[$pid]=$cpu
+  hot_name[$pid]=$name
+done < <(print -r -- "$process_lines" | awk -v limit=$CPU_THRESHOLD '$2 + 0 >= limit')
+
+for strike_file in "$STATE_DIR"/strikes/*(N); do
+  [[ -n ${hot_cpu[${strike_file:t}]} ]] || rm -f "$strike_file"
+done
+
+for pid cpu in ${(kv)hot_cpu}; do
+  strike_file="$STATE_DIR/strikes/$pid"
+  strikes=$(( $(cat "$strike_file" 2>/dev/null || print 0) + 1 ))
+  print $strikes > "$strike_file"
+  if (( strikes >= CPU_STRIKES )); then
+    # ps prints no name for kernel_task (PID 0), so fall back to top's shortened name.
+    name=$(ps -o comm= -p $pid)
+    notify "cpu-$pid" "${${name:t}:-${hot_name[$pid]}} (PID $pid) has used ${cpu}% CPU for about $(( strikes * RUN_INTERVAL_MIN )) minutes"
+  fi
+done
+
+# Restart only with an explicit opt-in and an existing sudo policy.
+fseventsd_pid=$(pgrep -x fseventsd)
+fseventsd_mb=$(( $(ps -o rss= -p ${fseventsd_pid:-0} 2>/dev/null || print 0) / 1024 ))
+fseventsd_busy_min=$(( $(cat "$STATE_DIR/strikes/${fseventsd_pid:-0}" 2>/dev/null || print 0) * RUN_INTERVAL_MIN ))
+if (( fseventsd_mb > FSEVENTSD_MAX_MB || fseventsd_busy_min >= FSEVENTSD_CPU_STRIKES * RUN_INTERVAL_MIN )); then
+  if [[ $PERFWATCH_RESTART_EVENTS == 1 ]] && sudo -n /usr/bin/killall fseventsd 2>/dev/null; then
+    notify fseventsd-restart "Restarted fseventsd. It used ${fseventsd_mb} MB and was busy for ${fseventsd_busy_min} minutes" 0
+  else
+    notify fseventsd "fseventsd is using ${fseventsd_mb} MB. Busy for ${fseventsd_busy_min} minutes."
+  fi
+fi
+
+# Dev servers whose terminal or agent session ended keep running under launchd
+# (parent PID 1). Stop those older than a day (etime has a "-" after one day),
+# with their child processes. Real launchd jobs, such as lerd workers, also have
+# parent 1 but are listed by launchctl, so they are skipped.
+if [[ $PERFWATCH_STOP_DEV == 1 ]]; then
+  jobs=$(launchctl list) || exit 1
+  launchd_jobs=" $(print -r -- "$jobs" | awk 'NR > 1 && $1 != "-" {print $1}' | tr '\n' ' ') "
+  stopped_servers=()
+  ps -U "$(id -un)" -o pid=,ppid=,etime=,command= | awk '$2 == 1 && $3 ~ /-/' | grep -E "$DEV_SERVER_PATTERN" |
+    while read -r pid parent elapsed command; do
+      [[ $launchd_jobs == *" $pid "* ]] && continue
+      kill -TERM $pid $(descendants $pid) 2>/dev/null || continue
+      log "STOPPED orphaned dev server PID $pid after $elapsed"
+      stopped_servers+=("$pid")
+    done
+  if (( ${#stopped_servers} )); then
+    notify dev-servers "Stopped ${#stopped_servers} dev servers left running for over a day" 0
+  fi
+
+fi
+
+# A Docker engine query can wake a sleeping VM.
+docker_status=''
+if [[ $PERFWATCH_STOP_DOCKER == 1 && -x $DOCKER ]]; then
+  if [[ -z $DOCKER_HOST && $("$DOCKER" context show 2>/dev/null) == desktop-linux ]]; then
+    docker_status=$("$DOCKER" desktop status --format json 2>/dev/null)
+  fi
+fi
+if [[ $docker_status == *'"Status": "running"'* && $docker_status == *'"PauseType": ""'* ]]; then
+  for name in $("$DOCKER" ps --filter status=restarting --format '{{.Names}}'); do
+    (( $("$DOCKER" inspect --format '{{.RestartCount}}' $name) >= DOCKER_RESTART_LOOP )) || continue
+    "$DOCKER" stop $name >/dev/null || continue
+    notify "docker-loop-$name" "Stopped Docker container $name, which kept crashing and restarting" 0
+  done
+
+  # A group is a compose project, or a single container outside one.
+  typeset -A group_of group_members group_busy
+  typeset -A sampled
+  while IFS=$'\t' read -r name project; do
+    [[ -z $project || $project =~ '^[a-z0-9][a-z0-9_.-]*$' ]] || continue
+    group_of[$name]=${project:-$name}
+    group_members[${project:-$name}]+="$name "
+  done < <("$DOCKER" ps --format '{{.Names}}\t{{.Label "com.docker.compose.project"}}')
+  while IFS=$'\t' read -r name cpu; do
+    [[ -n ${group_of[$name]} && $cpu =~ '^[0-9]+([.][0-9]+)?%$' ]] || continue
+    sampled[$name]=1
+    (( ${cpu%\%} >= DOCKER_IDLE_CPU )) && group_busy[${group_of[$name]}]=1
+  done < <("$DOCKER" stats --no-stream --format '{{.Name}}\t{{.CPUPerc}}')
+
+  for name in ${(k)group_of}; do
+    [[ -n ${sampled[$name]} ]] || group_busy[${group_of[$name]}]=1
+  done
+  mkdir -p "$STATE_DIR/docker-idle"
+  for idle_file in "$STATE_DIR"/docker-idle/*(N); do
+    [[ -n ${group_members[${idle_file:t}]} && -z ${group_busy[${idle_file:t}]} ]] || rm -f "$idle_file"
+  done
+  for group members in ${(kv)group_members}; do
+    [[ -n ${group_busy[$group]} ]] && continue
+    idle_file="$STATE_DIR/docker-idle/$group"
+    idle_runs=$(( $(cat "$idle_file" 2>/dev/null || print 0) + 1 ))
+    print $idle_runs > "$idle_file"
+    if (( idle_runs * RUN_INTERVAL_MIN >= DOCKER_IDLE_HOURS * 60 )); then
+      "$DOCKER" stop ${=members} >/dev/null || continue
+      rm -f "$idle_file"
+      log "STOPPED idle Docker $group: ${members% }"
+      notify "docker-idle-$group" "Stopped Docker $group after ${DOCKER_IDLE_HOURS} idle hours. Restart with: docker start ${members% }" 0
+    fi
+  done
+fi
+
+# Memory pressure level from the kernel: 1 normal, 2 warning, 4 critical.
+pressure=$(sysctl -n kern.memorystatus_vm_pressure_level)
+if (( pressure >= 2 )); then
+  largest=$(ps -axo rss=,comm= | sort -rn | head -n 3 | awk '{rss = $1; $1 = ""; name = $0; sub(/.*\//, "", name); printf "%s %.1f GB, ", name, rss / 1048576}')
+  notify memory "Memory pressure is high (level $pressure). Largest: ${largest%, }"
+fi
+
+free_gb=$(df -g / | awk 'NR == 2 {print $4}')
+if (( free_gb < DISK_MIN_GB )); then
+  notify disk "Only ${free_gb} GB free on the startup disk"
+fi
+
+# Reports macOS writes for freezes: app hangs and spins, kernel panics,
+# watchdog timeouts, memory kills (JetsamEvent) and stalled shutdowns.
+report_marker="$STATE_DIR/last-report-check"
+touch "$report_marker.next"
+if [[ -f $report_marker ]]; then
+  new_reports=$(find /Library/Logs/DiagnosticReports "$HOME/Library/Logs/DiagnosticReports" -maxdepth 1 -type f -newer "$report_marker" \
+    \( -iname '*.hang' -o -iname '*.spin' -o -iname '*panic*' -o -iname '*watchdog*' -o -iname 'JetsamEvent*' -o -iname '*.shutdownStall' \) 2>/dev/null)
+  if [[ -n $new_reports ]]; then
+    notify freeze-report "Check DiagnosticReports for a new hang, panic or memory report" 0
+  fi
+fi
+mv -f "$report_marker.next" "$report_marker"
+
+# Stalls and screen freezes logged during this run's interval.
+stall_cutoff=$(date -v-${RUN_INTERVAL_MIN}M '+%F %T')
+touch "$LOG_FILE"
+stall_summary=$(awk -v cutoff="$stall_cutoff" '
+  ($3 == "STALL" || $3 == "UI_STALL") && ($1 " " $2) >= cutoff {count[$3]++; seconds = $4 + 0; if (seconds > longest[$3]) longest[$3] = seconds}
+  END {printf "%d (longest %.1fs) | screen freezes %d (longest %.1fs)", count["STALL"], longest["STALL"], count["UI_STALL"], longest["UI_STALL"]}' "$LOG_FILE")
+
+cpu_summary=$(print -r -- "$sample" | awk '/^CPU usage/ {print $(NF - 1), "idle"}')
+mem_summary=$(print -r -- "$sample" | awk '/^PhysMem/ {sub(/^PhysMem: /, ""); print}')
+top_three=$(print -r -- "$process_lines" | head -n 3 | awk '{name = $3; for (i = 4; i <= NF; i++) name = name " " $i; printf "%s %s%%, ", name, $2}')
+log "load $(sysctl -n vm.loadavg | awk '{print $2, $3, $4}') | cpu ${cpu_summary} | mem ${mem_summary} | pressure $pressure | disk ${free_gb} GB free | stalls ${stall_summary} | top: ${top_three%, }"

@@ -1,0 +1,52 @@
+#!/bin/zsh -f
+set -eu
+cd "${0:A:h}"
+zsh -n perfwatch
+./build
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+export HOME="$tmp"
+unset PERFWATCH_STOP_DEV PERFWATCH_STOP_DOCKER PERFWATCH_RESTART_EVENTS
+mkdir "$tmp/mock"
+for tool in osascript sudo; do
+  print -r -- '#!/bin/sh' ' ' > "$tmp/mock/$tool"
+  print -r -- 'echo "$0" >> "$HOME/invocations"' >> "$tmp/mock/$tool"
+  chmod +x "$tmp/mock/$tool"
+done
+export PATH="$tmp/mock:/usr/bin:/bin:/usr/sbin:/sbin"
+log="$tmp/Library/Logs/perfwatch.log"
+run() { /bin/zsh -f build-output/bin/perfwatch "$@" }
+run ui-stall 1.5
+[[ ! -s $log ]]
+run ui-stall 2.5
+grep -q 'UI_STALL 2.5s' "$log"
+run ui-stall 5.5
+run ui-stall 6.5
+[[ $(wc -l < "$tmp/invocations") -eq 1 ]]
+grep -q osascript "$tmp/invocations"
+mkfile -n 2m "$log"
+run 2>"$tmp/errors" || { cat "$tmp/errors"; exit 1; }
+[[ ! -s $tmp/errors ]] || { cat "$tmp/errors"; exit 1; }
+[[ -f $log.1 ]]
+grep -Eq ' load .*cpu [0-9.]+% idle .*pressure [124] .*top: .+' "$log"
+if grep -q sudo "$tmp/invocations"; then exit 1; fi
+# Missing stats must never count as another idle interval.
+cat > "$tmp/mock/docker" <<'MOCK'
+#!/bin/sh
+case "$1" in
+  context) echo desktop-linux ;;
+  desktop) echo '{"Status": "running", "PauseType": ""}' ;;
+  ps) if [ "$2" != --filter ]; then printf 'example\tgroup\n'; fi ;;
+  stats) exit 1 ;;
+  stop) touch "$HOME/stopped" ;;
+esac
+MOCK
+chmod +x "$tmp/mock/docker"
+unset DOCKER_HOST
+export PERFWATCH_STOP_DOCKER=1 PERFWATCH_DOCKER_BIN="$tmp/mock/docker"
+idle="$tmp/Library/Application Support/perfwatch/docker-idle"
+mkdir -p "$idle"
+print 287 > "$idle/group"
+run
+[[ ! -e $tmp/stopped && ! -e $idle/group ]]
+print 'Smoke tests passed'

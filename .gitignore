@@ -1,0 +1,7 @@
+*
+!/.gitignore
+!/README.md
+!/perfwatch
+!/perfwatch-uiprobe.swift
+!/build
+!/test
