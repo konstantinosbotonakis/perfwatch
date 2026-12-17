@@ -10,13 +10,17 @@ Click the animated bars in the macOS menu bar. The header explains the colour. R
 
 - Green means the latest checks and load are normal.
 - Yellow flags CPU use of at least 75%, elevated memory or thermal pressure, a failed check, missing or stale data, or a recent incident.
-- Red flags CPU use of at least 90%, critical memory or thermal pressure, three failed checks or three incidents in ten minutes.
+- Red flags CPU use of at least 90%, critical memory or thermal pressure, or three currently failed monitor checks.
 
 CPU and memory come from the latest sample. The bars animate between checks. High RAM usage alone is normal when macOS reports low memory pressure.
 
 **Overview** plots CPU and memory as percentages of system capacity. Choose the last hour, six hours or today. The graph starts at midnight at the earliest. Hover to see the nearest reading and busiest processes. Gaps longer than twelve minutes stay blank.
 
-**Issues** separates current monitor checks from today’s alerts, freezes and unconfirmed recoveries. **Today** shows peak usage and recovery results. Individual processes can use multiple cores and exceed 100%.
+**Issues** counts failed checks and events from the last ten minutes. Memory growth counts once per process. The latest increase replaces earlier readings because they can share a baseline. Growth alone never triggers a red indicator.
+
+Use **Check now** to reread current memory for flagged processes without waiting for the next scheduled sample. The delta compares resident memory with the previous dashboard check. To investigate a process, copy its PID and look for that number in Activity Monitor. A process that exited or cannot be inspected is marked unavailable. The dashboard never terminates processes.
+
+**Today** shows peak usage and recovery results. Individual processes can use multiple cores and exceed 100%.
 
 The refresh button reads the latest data and reruns health checks. It leaves the sampler schedule and recovery counters alone. Open Activity Monitor, the daily report or the log from the bottom row. The ellipsis menu opens history, configuration and health checks.
 

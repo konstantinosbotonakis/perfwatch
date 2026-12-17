@@ -130,8 +130,21 @@ func selfTest() {
     expect(level(74.9) == .good && level(75) == .caution && level(90) == .high, "load boundaries")
     expect(level(5, pressure: 2) == .caution && level(5, pressure: 4) == .critical, "pressure")
     expect(level(0, thermal: "Critical") == .critical && level(0, failures: 1) == .caution, "health")
-    expect(level(2, events: 3) == .critical && level(99, age: 721) == .caution, "recent and stale")
+    expect(level(2, events: 3) == .caution && level(99, age: 721) == .caution, "recent and stale")
     expect(example.recent == 0, "past events expire")
+    let growthLog = """
+    2026-01-02 11:51:00 GROWTH 501 Example +696 MiB RSS across 3 increases
+    2026-01-02 11:53:00 GROWTH 502 Example 2 +519 MiB RSS across 3 increases
+    2026-01-02 11:54:00 GROWTH 503 Example 3 +672 MiB RSS across 3 increases
+    2026-01-02 11:55:00 GROWTH 501 Example +918 MiB RSS across 4 increases
+    2026-01-02 11:59:00 EXTRA idle 78% | used 61G | pressure 1
+    """
+    let growth = Timeline(log: growthLog, now: date)
+    expect(growth.attentionCount == 3 && growth.growth[501]?.increase == 918 && growth.growth[501]?.count == 2, "group rolling increases by process")
+    expect(Condition(growth, now: date, thermal: "Nominal", problems: []).level == .caution, "growth alone is not critical")
+    let later = Timeline(log: growthLog, now: date.addingTimeInterval(601))
+    expect(later.attentionCount == 0 && later.growth.count == 3, "history remains after attention expires")
+    expect(level(2, failures: 3) == .critical, "multiple active failures")
     let meter = MeterView(frame: NSRect(x: 0, y: 0, width: 28, height: 22))
     meter.display(.good, animate: true)
     expect(meter.bars.count == 5 && meter.bars.allSatisfy { $0.animation(forKey: "pulse") != nil }, "animated bars")
@@ -265,6 +278,8 @@ final class MenuController: NSObject {
         busy = true
         data.refreshing = true
         let state = self.state, log = self.log, label = self.label
+        let previousTimeline = data.timeline
+        data.copied = nil
         DispatchQueue.global(qos: .utility).async {
             let prefix = "gui/\(getuid())/"
             let main = command("/bin/launchctl", ["print", prefix + label])
@@ -274,7 +289,9 @@ final class MenuController: NSObject {
             let results = checks(state: state, now: Date(), main: main, ui: ui, heartbeat: heartbeat, permission: permission)
             let now = Date()
             let text = (try? String(contentsOf: log, encoding: .utf8)) ?? tail(log)
-            let timeline = Timeline(log: text, now: now)
+            var readings = Timeline(log: text, now: now)
+            readings.measureGrowth(previous: previousTimeline)
+            let timeline = readings
             DispatchQueue.main.async {
                 self.data.now = now
                 self.data.timeline = timeline

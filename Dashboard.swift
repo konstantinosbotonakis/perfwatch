@@ -17,6 +17,36 @@ struct Incident {
     let detail: String
 }
 
+struct Growth {
+    let pid: Int32
+    let name: String
+    let date: Date
+    let increase: Int
+    let count: Int
+    var resident: Int?
+    var change: Int?
+
+    var displayName: String {
+        switch name {
+        case "com.apple.Virtualization.VirtualMachine": return "Apple virtual machine"
+        case "bun.exe": return "Bun runtime"
+        default: return name
+        }
+    }
+
+    mutating func measure(previous: Growth?) {
+        var info = proc_taskallinfo()
+        let size = Int32(MemoryLayout.size(ofValue: info))
+        guard proc_pidinfo(pid, PROC_PIDTASKALLINFO, 0, &info, size) == size,
+              Double(info.pbsd.pbi_start_tvsec) <= date.timeIntervalSince1970 else { return }
+        let current = Int(info.ptinfo.pti_resident_size / 1_048_576)
+        resident = current
+        if let previous, previous.name == name, previous.date <= date,
+           Double(info.pbsd.pbi_start_tvsec) <= previous.date.timeIntervalSince1970,
+           let before = previous.resident { change = current - before }
+    }
+}
+
 struct Timeline {
     var samples = [Sample]()
     var incidents = [Incident]()
@@ -26,7 +56,13 @@ struct Timeline {
     var stalls = 0
     var verified = 0
     var unconfirmed = 0
-    var growth = 0
+    var growth = [Int32: Growth]()
+    var recentGrowth: [Growth] = []
+    var attentionCount: Int { recent + recentGrowth.count }
+
+    mutating func measureGrowth(previous: Timeline) {
+        for pid in growth.keys { growth[pid]?.measure(previous: previous.growth[pid]) }
+    }
 
     init(log: String, now: Date) {
         let formatter = DateFormatter()
@@ -74,8 +110,17 @@ struct Timeline {
                 if ["The screen froze", "The Mac froze", "Sustained memory growth", "Stopped ", "Requested ", "Could not confirm"].contains(where: text.hasPrefix) { continue }
                 incident(text.contains("% CPU") ? "Sustained CPU use" : "System alert", text)
             case "GROWTH":
-                growth += 1
-                incident("Memory growth", String(first.dropFirst(7)))
+                let parts = first.dropFirst(7).split(separator: " ", maxSplits: 1)
+                guard parts.count == 2, let pid = Int32(parts[0]), pid > 0,
+                      let date = formatter.date(from: String(line.prefix(19))), date <= now,
+                      let split = parts[1].range(of: " +", options: .backwards),
+                      let increase = Int(parts[1][split.upperBound...].prefix(while: { $0.isNumber })) else {
+                    incident("Memory growth", String(first.dropFirst(7)))
+                    continue
+                }
+                let name = String(parts[1][..<split.lowerBound]).components(separatedBy: " <- ")[0]
+                let count = growth[pid]?.name == name ? (growth[pid]?.count ?? 0) + 1 : 1
+                growth[pid] = Growth(pid: pid, name: name, date: date, increase: increase, count: count)
             case "ERROR": incident("Monitor error", String(first.dropFirst(6)))
             case "VERIFY":
                 if ["unknown","still-running","restart-unconfirmed"].contains(where: first.contains) {
@@ -87,6 +132,7 @@ struct Timeline {
         }
         samples.sort { $0.date < $1.date }
         incidents.reverse()
+        recentGrowth = growth.values.filter { now.timeIntervalSince($0.date) <= 600 }.sorted { $0.increase > $1.increase }
     }
 }
 
@@ -117,9 +163,9 @@ struct Condition {
         } else if cpu >= 90 {
             level = .high
             reason = load
-        } else if problems.count >= 3 || timeline.recent >= 3 {
+        } else if problems.count >= 3 {
             level = .critical
-            reason = problems.count >= 3 ? "\(problems.count) monitor checks failed" : "\(timeline.recent) events in the last 10 minutes"
+            reason = "\(problems.count) monitor checks failed"
         } else if let first = problems.first {
             level = .caution
             reason = first
@@ -129,6 +175,11 @@ struct Condition {
         } else if pressure >= 2 || thermal == "Serious" || cpu >= 75 {
             level = .caution
             reason = pressure >= 2 ? "High memory pressure" : thermal == "Serious" ? "High thermal pressure" : load
+        } else if let largest = timeline.recentGrowth.first {
+            level = .caution
+            reason = timeline.recentGrowth.count == 1
+                ? "Memory grew in " + largest.displayName
+                : "Memory grew in \(timeline.recentGrowth.count) processes"
         } else if timeline.recent > 0 {
             level = .caution
             reason = timeline.incidents.first?.title ?? "Recent issue"
@@ -154,11 +205,15 @@ final class DashboardData: ObservableObject {
             return "Open Activity Monitor and sort by % CPU to see what is still busy."
         }
         if !problems.isEmpty { return "Open Health Checks from the ••• menu for the failed checks." }
-        if timeline.recent > 0 { return "Review the latest events in Issues to see what happened." }
+        if !timeline.recentGrowth.isEmpty {
+            return "No need to quit apps. Memory pressure is normal. Check again if the Mac slows down."
+        }
+        if timeline.recent > 0 { return "Check the event time below. If the slowdown has passed, no action is needed." }
         if sample.memoryPercent >= 80 { return "High RAM use is normal while memory pressure stays low." }
         return "Hover over the chart to see which processes were busiest at that time."
     }
     var condition: Condition { Condition(timeline, now: now, thermal: thermal, problems: problems) }
+    @Published var copied: Int32?
     @Published var tab = 0
     @Published var hours = 1
     @Published var cursor: CGFloat?
@@ -304,6 +359,7 @@ private struct UsageChart: View {
 struct Dashboard: View {
     @ObservedObject var data: DashboardData
     private var timeline: Timeline { data.timeline }
+    private var issueCount: Int { data.problems.count + timeline.attentionCount }
     private var start: Date {
         let midnight = Calendar.current.startOfDay(for: data.now)
         return data.hours == 0 ? midnight : max(midnight, data.now.addingTimeInterval(-Double(data.hours * 3600)))
@@ -333,7 +389,7 @@ struct Dashboard: View {
             .fixedSize(horizontal: false, vertical: true)
             Picker("View", selection: $data.tab) {
                 Text("Overview").tag(0)
-                Text("Issues (\(data.problems.count + timeline.incidents.count))").tag(1)
+                Text(issueCount == 0 ? "Issues" : "Issues (\(issueCount))").tag(1)
                 Text("Today").tag(2)
             }.labelsHidden().pickerStyle(.segmented)
             ScrollView {
@@ -381,21 +437,29 @@ struct Dashboard: View {
                 Spacer()
                 stat("Storage", timeline.disk ?? "—")
             }
-            Label(data.guidance, systemImage: "info.circle")
-                .font(.callout).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
-                .fixedSize(horizontal: false, vertical: true)
-            Button { data.tab = 1 } label: {
-                HStack {
-                    Image(systemName: "list.bullet.rectangle")
-                    Text(data.problems.first ?? timeline.incidents.first.map { "Last event · " + $0.title } ?? "No issues recorded today").lineLimit(1)
-                    Spacer()
-                    if data.problems.isEmpty, let event = timeline.incidents.first {
-                        Text(event.time).foregroundStyle(.secondary).monospacedDigit()
-                    }
-                    Image(systemName: "chevron.right").font(.caption)
-                }.padding(10).background(.secondary.opacity(0.09), in: RoundedRectangle(cornerRadius: 9))
-            }.buttonStyle(.plain)
+            advice
         }
+    }
+
+    private var advice: some View {
+        let ok = data.condition.level == .good
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Label(ok ? "All clear" : "What to do", systemImage: ok ? "checkmark.circle.fill" : "lightbulb.fill")
+                    .font(.headline)
+                Spacer()
+                if data.tab == 0 {
+                    Button { data.tab = 1 } label: {
+                        Label(issueCount > 0 ? "Review issues" : "Event history", systemImage: "chevron.right")
+                    }.buttonStyle(.link)
+                } else {
+                    Button(data.refreshing ? "Checking…" : "Check now", action: data.refresh)
+                        .disabled(data.refreshing).controlSize(.small)
+                }
+            }
+            Text(data.guidance).font(.callout).fixedSize(horizontal: false, vertical: true)
+        }.padding(11).frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color(nsColor: data.condition.level.color).opacity(0.11), in: RoundedRectangle(cornerRadius: 10))
     }
 
     private func stat(_ label: String, _ value: String) -> some View {
@@ -407,20 +471,24 @@ struct Dashboard: View {
 
     private var issues: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Current status").font(.headline)
-            Text(data.condition.reason).fontWeight(.medium)
-            if data.condition.level != .good {
-                Text(data.guidance).font(.callout).foregroundStyle(.secondary)
-            }
-            if data.problems.isEmpty {
-                Label(data.checks.isEmpty ? "Checking monitor…" : "All monitor checks passed", systemImage: "checkmark.circle")
-                    .foregroundStyle(.secondary)
-            }
+            advice
             ForEach(data.problems, id: \.self) { Label($0, systemImage: "exclamationmark.triangle").foregroundStyle(.orange) }
+            if !timeline.growth.isEmpty {
+                HStack {
+                    Text("Memory growth today").font(.headline)
+                    Spacer()
+                    Text(data.now, format: .dateTime.hour().minute().second()).monospacedDigit().foregroundStyle(.secondary)
+                }
+                Text("Increases are measured from each process’s baseline. Check now compares RAM with the last check.").font(.callout).foregroundStyle(.secondary)
+                let rows = timeline.growth.values.sorted { $0.date == $1.date ? $0.increase > $1.increase : $0.date > $1.date }
+                ForEach(rows, id: \.pid) { item in
+                    growthRow(item)
+                }
+                Text("To investigate, copy the PID and find it in Activity Monitor’s Memory tab.").font(.caption).foregroundStyle(.secondary)
+            }
             Divider()
-            Text("Today’s events").font(.headline)
-            Text("Events are past observations. Only the last 10 minutes affect the icon.").font(.caption).foregroundStyle(.secondary)
-            if timeline.incidents.isEmpty { Text("No events recorded.").foregroundStyle(.secondary) }
+            Text(timeline.growth.isEmpty ? "Events today" : "Other events today").font(.headline)
+            if timeline.incidents.isEmpty { Text("No other events.").foregroundStyle(.secondary) }
             ForEach(timeline.incidents.indices, id: \.self) { i in
                 let incident = timeline.incidents[i]
                 VStack(alignment: .leading, spacing: 5) {
@@ -434,6 +502,36 @@ struct Dashboard: View {
                 Divider()
             }
         }.frame(maxWidth: .infinity, alignment: .leading).padding(.trailing, 6)
+    }
+
+    private func growthRow(_ item: Growth) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text(item.displayName).fontWeight(.semibold).lineLimit(1).truncationMode(.middle)
+                Spacer()
+                Text("+\(item.increase) MiB").monospacedDigit().fontWeight(.semibold)
+                Text(item.date, format: .dateTime.hour().minute()).font(.caption).foregroundStyle(.secondary)
+            }
+            HStack {
+                if let ram = item.resident {
+                    Text(String(format: "%.2f GB now", Double(ram)/1024))
+                    if let delta = item.change {
+                        Text(delta == 0 ? "Unchanged" : String(format: "%+d MiB", delta))
+                            .foregroundStyle(delta > 0 ? Color.primary : Color.secondary)
+                    }
+                    Spacer()
+                    Button(data.copied == item.pid ? "Copied" : "Copy PID \(String(item.pid))") {
+                        let pasteboard = NSPasteboard.general
+                        pasteboard.clearContents()
+                        if pasteboard.setString(String(item.pid), forType: .string) { data.copied = item.pid }
+                    }.controlSize(.small)
+                } else { Text("Process ended or unavailable").foregroundStyle(.secondary) }
+            }.font(.callout)
+            if item.count > 1 {
+                Text("Latest of \(item.count) readings · increases are not added together")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }.padding(10).background(.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 9))
     }
 
     private var report: some View {
@@ -453,22 +551,27 @@ struct Dashboard: View {
                 stat("Peak memory", timeline.samples.map(\.memory).max().map { String(format: "%.1f GB", $0) } ?? "—")
             }
             Divider()
-            Text("Highest process CPU").font(.headline)
+            Text("Peak CPU by process").font(.headline)
             if peaks.isEmpty { Text("Waiting for samples").foregroundStyle(.secondary) }
             ForEach(peaks.indices, id: \.self) { index in
                 let item = peaks[index]
                 HStack {
-                    Text(item.key).lineLimit(1).truncationMode(.middle).frame(width: 139, alignment: .leading).help(item.key)
-                    ProgressView(value: item.value, total: maximum).tint(cpuColor)
+                    Text(item.key == "com.apple.Virtua" ? "Apple virtualisation" : item.key).lineLimit(1).truncationMode(.middle).frame(width: 139, alignment: .leading).help(item.key)
+                    GeometryReader { proxy in
+                        Capsule().fill(cpuColor.opacity(0.12))
+                            .overlay(alignment: .leading) {
+                                Capsule().fill(cpuColor.gradient).frame(width: proxy.size.width * item.value / maximum)
+                            }
+                    }.frame(height: 7)
                     Text(String(format: "%.1f%%", item.value)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.8).frame(width: 66, alignment: .trailing)
                 }.font(.callout)
             }
-            Text("100% represents one CPU core. Peak CPU above covers all cores.").font(.caption).foregroundStyle(.secondary)
+            Text("100% equals one core here. System CPU is averaged across all cores.").font(.caption).foregroundStyle(.secondary)
             Divider()
             HStack {
                 stat("Stalls & freezes", "\(timeline.stalls)")
                 Spacer()
-                stat("Growth events", "\(timeline.growth)")
+                stat("Processes flagged", "\(timeline.growth.count)")
                 Spacer()
                 stat("Recoveries", "\(timeline.verified) verified")
             }
