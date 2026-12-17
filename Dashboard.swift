@@ -22,6 +22,7 @@ struct Timeline {
     var incidents = [Incident]()
     var disk: String?
     var peaks = [String: Double]()
+    var recent = 0
     var stalls = 0
     var verified = 0
     var unconfirmed = 0
@@ -41,6 +42,8 @@ struct Timeline {
                 fields.first { $0.hasPrefix(key) }.map { String($0.dropFirst(key.count)) }
             }
             func incident(_ title: String, _ detail: String) {
+                if let stamp = formatter.date(from: String(line.prefix(19))),
+                   (0...600).contains(now.timeIntervalSince(stamp)) { recent += 1 }
                 incidents.append(Incident(time: time, title: title, detail: detail))
             }
             switch first.split(separator: " ").first {
@@ -87,7 +90,75 @@ struct Timeline {
     }
 }
 
+enum Level: String {
+    case good = "Healthy", caution = "Attention", high = "High load", critical = "Critical"
+    var color: NSColor {
+        switch self {
+        case .good: return .systemGreen
+        case .caution: return .systemYellow
+        case .high, .critical: return .systemRed
+        }
+    }
+}
+
+struct Condition {
+    let level: Level
+    let reason: String
+
+    init(_ timeline: Timeline, now: Date, thermal: String, problems: [String]) {
+        let last = timeline.samples.last
+        let fresh = last.map { now.timeIntervalSince($0.date) <= 720 } ?? false
+        let pressure = fresh ? last?.pressure ?? 0 : 0
+        let cpu = fresh ? last?.cpu ?? 0 : 0
+        let load = String(format: "%.0f%% CPU in the latest sample", cpu)
+        if thermal == "Critical" || pressure >= 4 {
+            level = .critical
+            reason = pressure >= 4 ? "Critical memory pressure" : "Critical thermal pressure"
+        } else if cpu >= 90 {
+            level = .high
+            reason = load
+        } else if problems.count >= 3 || timeline.recent >= 3 {
+            level = .critical
+            reason = problems.count >= 3 ? "\(problems.count) monitor checks failed" : "\(timeline.recent) events in the last 10 minutes"
+        } else if let first = problems.first {
+            level = .caution
+            reason = first
+        } else if !fresh {
+            level = .caution
+            reason = last == nil ? "Waiting for a sample" : "No new sample in 12 minutes"
+        } else if pressure >= 2 || thermal == "Serious" || cpu >= 75 {
+            level = .caution
+            reason = pressure >= 2 ? "High memory pressure" : thermal == "Serious" ? "High thermal pressure" : load
+        } else if timeline.recent > 0 {
+            level = .caution
+            reason = timeline.incidents.first?.title ?? "Recent issue"
+        } else {
+            level = .good
+            reason = "Load and memory pressure are normal"
+        }
+    }
+}
+
 final class DashboardData: ObservableObject {
+    var guidance: String {
+        if thermal == "Critical" || thermal == "Serious" {
+            return "Pause heavy tasks and check ventilation while the Mac cools."
+        }
+        guard let sample = timeline.samples.last, now.timeIntervalSince(sample.date) <= 720 else {
+            return "Refresh to check the log. If no new sample appears, open Health Checks from the ••• menu."
+        }
+        if sample.pressure >= 2 {
+            return "In Activity Monitor, sort Memory by size to find apps using the most RAM."
+        }
+        if sample.cpu >= 75 {
+            return "Open Activity Monitor and sort by % CPU to see what is still busy."
+        }
+        if !problems.isEmpty { return "Open Health Checks from the ••• menu for the failed checks." }
+        if timeline.recent > 0 { return "Review the latest events in Issues to see what happened." }
+        if sample.memoryPercent >= 80 { return "High RAM use is normal while memory pressure stays low." }
+        return "Hover over the chart to see which processes were busiest at that time."
+    }
+    var condition: Condition { Condition(timeline, now: now, thermal: thermal, problems: problems) }
     @Published var tab = 0
     @Published var hours = 1
     @Published var cursor: CGFloat?
@@ -120,12 +191,14 @@ private struct UsageChart: View {
     var body: some View {
         VStack(spacing: 10) {
             HStack(spacing: 16) {
-                metric("CPU", selected.map { String(format: "%.0f%%", $0.cpu) } ?? "—", cpuColor)
-                metric("Memory", selected.map { String(format: "%.1f GB", $0.memory) } ?? "—", memoryColor)
+                metric("CPU used", selected.map { String(format: "%.0f%%", $0.cpu) } ?? "—", cpuColor)
+                metric("Memory used", selected.map { String(format: "%.0f%% · %.1f GB", $0.memoryPercent, $0.memory) } ?? "—", memoryColor)
                 Spacer()
                 if let selected {
-                    Text(selected.date, format: .dateTime.hour().minute().second())
-                        .monospacedDigit().foregroundStyle(.secondary)
+                    VStack(alignment: .trailing, spacing: 4) {
+                        Text(data.cursor == nil ? "Latest" : "Selected").font(.caption)
+                        Text(selected.date, format: .dateTime.hour().minute().second()).monospacedDigit().lineLimit(1).minimumScaleFactor(0.8)
+                    }.foregroundStyle(.secondary)
                 }
             }
             HStack(spacing: 5) {
@@ -196,14 +269,25 @@ private struct UsageChart: View {
                 }
             }.font(.caption).foregroundStyle(.secondary).padding(.leading, 29)
             if let selected {
-                HStack {
-                    Text("BUSIEST").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
-                    Text(selected.top).font(.caption).lineLimit(1).help(selected.top)
-                    Spacer(minLength: 0)
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("Busiest processes").font(.headline)
+                        Spacer()
+                        Text("100% = one core").font(.caption).foregroundStyle(.secondary)
+                    }
+                    let rows = selected.top.components(separatedBy: ", ").prefix(3)
+                    ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
+                        if let index = row.lastIndex(of: " ") {
+                            HStack {
+                                Text(row[..<index]).lineLimit(1).truncationMode(.middle)
+                                Spacer()
+                                Text(row[row.index(after: index)...]).monospacedDigit().fontWeight(.medium)
+                            }.font(.callout)
+                        }
+                    }
                 }
             } else { Text("No samples in this period").foregroundStyle(.secondary) }
         }
-        .help("CPU used and physical memory used, as percentages. Hover to inspect a sample.")
     }
 
     private func metric(_ label: String, _ value: String, _ color: Color) -> some View {
@@ -212,7 +296,7 @@ private struct UsageChart: View {
                 Circle().fill(color).frame(width: 8, height: 8)
                 Text(label).font(.caption.weight(.medium)).foregroundStyle(.secondary)
             }
-            Text(value).font(.system(size: 23, weight: .semibold, design: .rounded)).monospacedDigit()
+            Text(value).font(.system(size: 20, weight: .semibold, design: .rounded)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.8)
         }
     }
 }
@@ -225,32 +309,40 @@ struct Dashboard: View {
         return data.hours == 0 ? midnight : max(midnight, data.now.addingTimeInterval(-Double(data.hours * 3600)))
     }
     var body: some View {
-        VStack(spacing: 14) {
-            HStack(spacing: 8) {
-                Image(systemName: "waveform.path.ecg").font(.title2).foregroundStyle(cpuColor)
-                Text("Perfwatch").font(.title3.bold())
-                Spacer()
-                let ok = data.problems.isEmpty
-                HStack(spacing: 5) {
-                    Circle().fill(ok ? memoryColor : .orange).frame(width: 7, height: 7)
-                    Text(data.checks.isEmpty ? "Checking" : ok ? "Monitor healthy" : "Check monitor")
-                }.font(.caption.weight(.medium))
+        let condition = data.condition
+        VStack(spacing: 12) {
+            HStack(spacing: 10) {
+                Image(systemName: "waveform.path.ecg").font(.title2.weight(.semibold)).foregroundStyle(.white)
+                    .frame(width: 34, height: 34).background(cpuColor.gradient, in: RoundedRectangle(cornerRadius: 9))
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 8) {
+                        Text("Perfwatch").font(.title3.bold())
+                        HStack(spacing: 5) {
+                            Circle().fill(Color(nsColor: condition.level.color)).frame(width: 8, height: 8)
+                            Text(condition.level.rawValue).font(.caption.bold())
+                        }.padding(.horizontal, 7).padding(.vertical, 3)
+                            .background(Color(nsColor: condition.level.color).opacity(0.14), in: Capsule())
+                    }
+                    Text(condition.reason).font(.callout).foregroundStyle(.secondary).lineLimit(2)
+                }
+                Spacer(minLength: 0)
                 Button(action: data.refresh) {
                     Image(systemName: "arrow.clockwise").frame(width: 22, height: 22)
                 }.buttonStyle(.borderless).disabled(data.refreshing).help("Refresh readings and checks").accessibilityLabel("Refresh")
             }
+            .fixedSize(horizontal: false, vertical: true)
             Picker("View", selection: $data.tab) {
                 Text("Overview").tag(0)
                 Text("Issues (\(data.problems.count + timeline.incidents.count))").tag(1)
                 Text("Today").tag(2)
             }.labelsHidden().pickerStyle(.segmented)
-            Group {
+            ScrollView {
                 switch data.tab {
                 case 1: issues
                 case 2: report
-                default: overview
+                default: overview.padding(.trailing, 4)
                 }
-            }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            }.id(data.tab).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             if let error = data.error { Text(error).foregroundStyle(.orange).font(.caption) }
             Divider()
             HStack {
@@ -266,13 +358,15 @@ struct Dashboard: View {
                     .menuStyle(.borderlessButton).fixedSize().help("More actions").accessibilityLabel("More actions")
             }.controlSize(.regular)
         }
-        .padding(18).frame(width: 424, height: 538)
+        .padding(16)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .background(Color(nsColor: .windowBackgroundColor).ignoresSafeArea())
     }
 
     private var overview: some View {
         VStack(spacing: 12) {
             HStack {
-                Text("Resource usage").font(.headline)
+                Text("System usage").font(.headline)
                 Spacer()
                 Picker("Time range", selection: $data.hours) {
                     Text("1h").tag(1); Text("6h").tag(6); Text("Today").tag(0)
@@ -281,17 +375,19 @@ struct Dashboard: View {
             UsageChart(samples: timeline.samples.filter { $0.date >= start }, start: start, end: data.now, data: data)
             Divider()
             HStack {
-                stat("Pressure", [1: "Normal", 2: "High", 4: "Critical"][timeline.samples.last?.pressure ?? 0] ?? "—")
+                stat("Memory pressure", [1: "Normal", 2: "High", 4: "Critical"][timeline.samples.last?.pressure ?? 0] ?? "—")
                 Spacer()
-                stat("Thermal", data.thermal)
+                stat("Thermal state", data.thermal)
                 Spacer()
                 stat("Storage", timeline.disk ?? "—")
             }
-            Spacer(minLength: 0)
+            Label(data.guidance, systemImage: "info.circle")
+                .font(.callout).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
             Button { data.tab = 1 } label: {
                 HStack {
                     Image(systemName: "list.bullet.rectangle")
-                    Text(data.problems.first ?? timeline.incidents.first?.title ?? "No issues recorded today").lineLimit(1)
+                    Text(data.problems.first ?? timeline.incidents.first.map { "Last event · " + $0.title } ?? "No issues recorded today").lineLimit(1)
                     Spacer()
                     if data.problems.isEmpty, let event = timeline.incidents.first {
                         Text(event.time).foregroundStyle(.secondary).monospacedDigit()
@@ -310,31 +406,34 @@ struct Dashboard: View {
     }
 
     private var issues: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
-                Text("Current checks").font(.headline)
-                if data.problems.isEmpty {
-                    Label(data.checks.isEmpty ? "Checking monitor…" : "All monitor checks passed", systemImage: "checkmark.circle")
-                        .foregroundStyle(.secondary)
-                }
-                ForEach(data.problems, id: \.self) { Label($0, systemImage: "exclamationmark.triangle").foregroundStyle(.orange) }
-                Divider()
-                Text("Today’s events").font(.headline)
-                if timeline.incidents.isEmpty { Text("No events recorded.").foregroundStyle(.secondary) }
-                ForEach(timeline.incidents.indices, id: \.self) { i in
-                    let incident = timeline.incidents[i]
-                    VStack(alignment: .leading, spacing: 5) {
-                        HStack {
-                            Text(incident.title).fontWeight(.medium)
-                            Spacer()
-                            Text(incident.time).monospacedDigit().font(.caption).foregroundStyle(.secondary)
-                        }
-                        Text(incident.detail).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Current status").font(.headline)
+            Text(data.condition.reason).fontWeight(.medium)
+            if data.condition.level != .good {
+                Text(data.guidance).font(.callout).foregroundStyle(.secondary)
+            }
+            if data.problems.isEmpty {
+                Label(data.checks.isEmpty ? "Checking monitor…" : "All monitor checks passed", systemImage: "checkmark.circle")
+                    .foregroundStyle(.secondary)
+            }
+            ForEach(data.problems, id: \.self) { Label($0, systemImage: "exclamationmark.triangle").foregroundStyle(.orange) }
+            Divider()
+            Text("Today’s events").font(.headline)
+            Text("Events are past observations. Only the last 10 minutes affect the icon.").font(.caption).foregroundStyle(.secondary)
+            if timeline.incidents.isEmpty { Text("No events recorded.").foregroundStyle(.secondary) }
+            ForEach(timeline.incidents.indices, id: \.self) { i in
+                let incident = timeline.incidents[i]
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack {
+                        Text(incident.title).fontWeight(.medium)
+                        Spacer()
+                        Text(incident.time).monospacedDigit().font(.caption).foregroundStyle(.secondary)
                     }
-                    Divider()
+                    Text(incident.detail).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
                 }
-            }.frame(maxWidth: .infinity, alignment: .leading).padding(.trailing, 6)
-        }
+                Divider()
+            }
+        }.frame(maxWidth: .infinity, alignment: .leading).padding(.trailing, 6)
     }
 
     private var report: some View {
@@ -344,43 +443,41 @@ struct Dashboard: View {
     }
 
     private func daily(peaks: [(key: String, value: Double)], maximum: Double) -> some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
-                Text(data.now, format: .dateTime.weekday(.wide).day().month(.wide)).font(.headline)
+        VStack(alignment: .leading, spacing: 12) {
+            Text(data.now, format: .dateTime.weekday(.wide).day().month(.wide)).font(.headline)
+            HStack {
+                stat("Samples", "\(timeline.samples.count)")
+                Spacer()
+                stat("Peak CPU", timeline.samples.map(\.cpu).max().map { String(format: "%.0f%%", $0) } ?? "—")
+                Spacer()
+                stat("Peak memory", timeline.samples.map(\.memory).max().map { String(format: "%.1f GB", $0) } ?? "—")
+            }
+            Divider()
+            Text("Highest process CPU").font(.headline)
+            if peaks.isEmpty { Text("Waiting for samples").foregroundStyle(.secondary) }
+            ForEach(peaks.indices, id: \.self) { index in
+                let item = peaks[index]
                 HStack {
-                    stat("Samples", "\(timeline.samples.count)")
-                    Spacer()
-                    stat("Peak CPU", timeline.samples.map(\.cpu).max().map { String(format: "%.0f%%", $0) } ?? "—")
-                    Spacer()
-                    stat("Peak memory", timeline.samples.map(\.memory).max().map { String(format: "%.1f GB", $0) } ?? "—")
-                }
-                Divider()
-                Text("Highest process CPU").font(.headline)
-                if peaks.isEmpty { Text("Waiting for samples").foregroundStyle(.secondary) }
-                ForEach(peaks.indices, id: \.self) { index in
-                    let item = peaks[index]
-                    HStack {
-                        Text(item.key).lineLimit(1).truncationMode(.middle).frame(width: 139, alignment: .leading).help(item.key)
-                        ProgressView(value: item.value, total: maximum).tint(cpuColor)
-                        Text(String(format: "%.1f%%", item.value)).monospacedDigit().frame(width: 66, alignment: .trailing)
-                    }.font(.callout)
-                }
-                Text("100% represents one CPU core. Peak CPU above covers all cores.").font(.caption).foregroundStyle(.secondary)
-                Divider()
-                HStack {
-                    stat("Stalls & freezes", "\(timeline.stalls)")
-                    Spacer()
-                    stat("Growth events", "\(timeline.growth)")
-                    Spacer()
-                    stat("Recoveries", "\(timeline.verified) verified")
-                }
-                if timeline.unconfirmed > 0 {
-                    Button("\(timeline.unconfirmed) unconfirmed · View issues") { data.tab = 1 }
-                }
-                Divider()
-                Text("Monitor checks").font(.headline)
-                ForEach(data.checks, id: \.self) { Text($0).font(.callout) }
-            }.frame(maxWidth: .infinity, alignment: .leading).padding(.trailing, 6)
-        }
+                    Text(item.key).lineLimit(1).truncationMode(.middle).frame(width: 139, alignment: .leading).help(item.key)
+                    ProgressView(value: item.value, total: maximum).tint(cpuColor)
+                    Text(String(format: "%.1f%%", item.value)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.8).frame(width: 66, alignment: .trailing)
+                }.font(.callout)
+            }
+            Text("100% represents one CPU core. Peak CPU above covers all cores.").font(.caption).foregroundStyle(.secondary)
+            Divider()
+            HStack {
+                stat("Stalls & freezes", "\(timeline.stalls)")
+                Spacer()
+                stat("Growth events", "\(timeline.growth)")
+                Spacer()
+                stat("Recoveries", "\(timeline.verified) verified")
+            }
+            if timeline.unconfirmed > 0 {
+                Button("\(timeline.unconfirmed) unconfirmed · View issues") { data.tab = 1 }
+            }
+            Divider()
+            Text("Monitor checks").font(.headline)
+            ForEach(data.checks, id: \.self) { Text($0).font(.callout) }
+        }.frame(maxWidth: .infinity, alignment: .leading).padding(.trailing, 6)
     }
 }

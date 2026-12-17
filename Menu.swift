@@ -119,7 +119,45 @@ func selfTest() {
     expect(example.disk == "55 GB free" && example.peaks["Example App"] == 156.5, "disk and CPU peaks")
     expect(example.incidents.count == 2 && example.stalls == 1, "event deduplication and date filter")
     expect(example.verified == 1 && example.unconfirmed == 1, "recovery outcomes")
+    func level(_ cpu: Double, pressure: Int = 1, thermal: String = "Nominal",
+               failures: Int = 0, events: Int = 0, age: TimeInterval = 0) -> Level {
+        var timeline = Timeline(log: "", now: date)
+        timeline.samples = [Sample(date: date.addingTimeInterval(-age), cpu: cpu, memory: 8, pressure: pressure, top: "")]
+        timeline.recent = events
+        return Condition(timeline, now: date, thermal: thermal, problems: Array(repeating: "failed", count: failures)).level
+    }
+    expect(level(74.9) == .good && level(75) == .caution && level(90) == .high, "load boundaries")
+    expect(level(5, pressure: 2) == .caution && level(5, pressure: 4) == .critical, "pressure")
+    expect(level(0, thermal: "Critical") == .critical && level(0, failures: 1) == .caution, "health")
+    expect(level(2, events: 3) == .critical && level(99, age: 721) == .caution, "recent and stale")
+    expect(example.recent == 0, "past events expire")
+    let frames = meterFrames(.good)
+    expect(!frames[0].isTemplate && frames.count == 12, "colour animation")
     print("Self-test passed")
+}
+
+// Pre-render each cycle so the animation never polls the sampler or redraws the dashboard.
+func meterFrames(_ level: Level) -> [NSImage] {
+    let color = level.color
+    return (0..<12).map { frame in
+        let image = NSImage(size: NSSize(width: 22, height: 18), flipped: false) { _ in
+            for bar in 0..<5 {
+                let phase = Double(frame) * .pi / 6 - Double(bar) * 1.2
+                let height = 4 + [3.0, 7, 11, 7, 3][bar] * (0.66 + 0.34 * cos(phase))
+                let rect = NSRect(x: 1.5 + Double(bar) * 4, y: (18 - height) / 2, width: 3, height: height)
+                let path = NSBezierPath(roundedRect: rect, xRadius: 1.5, yRadius: 1.5)
+                NSColor.black.withAlphaComponent(0.38).setStroke()
+                path.lineWidth = 1.3
+                path.stroke()
+                color.setFill()
+                path.fill()
+            }
+            return true
+        }
+        image.isTemplate = false
+        image.accessibilityDescription = "Perfwatch · " + level.rawValue
+        return image
+    }
 }
 
 final class MenuController: NSObject {
@@ -133,6 +171,41 @@ final class MenuController: NSObject {
     var timer: Timer?
     let data = DashboardData()
     let popover = NSPopover()
+    var animation: Timer?
+    var currentLevel: Level?
+    var frames = [NSImage]()
+    var frame = 0
+
+    func updateIcon() {
+        let condition = data.condition
+        let description = "Perfwatch · \(condition.level.rawValue) · \(condition.reason)"
+        status.button?.toolTip = description
+        status.button?.setAccessibilityLabel(description)
+        let animate = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        guard currentLevel != condition.level || animate != (animation != nil) else { return }
+        currentLevel = condition.level
+        animation?.invalidate()
+        animation = nil
+        frames = meterFrames(condition.level)
+        frame = 0
+        status.button?.image = frames[0]
+        guard animate else { return }
+        let timer = Timer(timeInterval: 0.20, repeats: true) { [weak self] _ in
+            guard let self else { return }
+            self.frame = (self.frame + 1) % self.frames.count
+            self.status.button?.image = self.frames[self.frame]
+        }
+        timer.tolerance = 0.04
+        RunLoop.main.add(timer, forMode: .common)
+        animation = timer
+    }
+
+    func sizeDashboard(available: NSSize) {
+        let size = NSSize(width: min(448, available.width - 20), height: min(638, available.height - 28))
+        popover.contentViewController?.preferredContentSize = size
+        popover.contentViewController?.view.setFrameSize(size)
+        popover.contentSize = size
+    }
 
     @objc func toggle() {
         guard let button = status.button else { return }
@@ -140,6 +213,9 @@ final class MenuController: NSObject {
         data.cursor = nil
         data.error = nil
         refresh()
+        if let screen = button.window?.screen ?? NSScreen.main {
+            sizeDashboard(available: screen.visibleFrame.size)
+        }
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
         popover.contentViewController?.view.window?.makeKey()
     }
@@ -163,7 +239,10 @@ final class MenuController: NSObject {
         data.refresh = { [weak self] in self?.refresh() }
         data.open = { [weak self] key in self?.open(key) }
         popover.behavior = .transient
-        popover.contentViewController = NSHostingController(rootView: Dashboard(data: data))
+        let host = NSHostingController(rootView: Dashboard(data: data))
+        host.sizingOptions = []
+        popover.contentViewController = host
+        sizeDashboard(available: NSScreen.main?.visibleFrame.size ?? NSSize(width: 800, height: 720))
         refresh()
         timer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in self?.refresh() }
     }
@@ -192,10 +271,7 @@ final class MenuController: NSObject {
     func show(_ results: [Check], summary: String, recovery: Bool?) {
         busy = false
         let problems = results.filter { $0.problem != nil }
-        let icon = problems.isEmpty ? "waveform.path.ecg" : "exclamationmark.triangle"
         status.button?.title = ""
-        status.button?.image = NSImage(systemSymbolName: icon, accessibilityDescription: "Perfwatch")
-        status.button?.toolTip = problems.isEmpty ? "Perfwatch healthy" : "Perfwatch needs attention"
         data.refreshing = false
         data.problems = problems.map { "\($0.name) · \($0.problem ?? "")" }
         var health = [problems.isEmpty ? "Health: OK" : "Health: attention needed"]
@@ -208,6 +284,7 @@ final class MenuController: NSObject {
         @unknown default: thermal = "Unknown"
         }
         data.thermal = thermal
+        updateIcon()
         health += ["Thermal: \(thermal)", summary]
         for check in results {
             let value = check.problem ?? (check.name == "Event recovery" && recovery == nil ? "disabled or unknown" : "OK")
@@ -222,6 +299,7 @@ final class MenuController: NSObject {
         }
         initialized = true
         data.checks = Array(health.dropFirst(3))
+        health.append("Indicator: \(data.condition.level.rawValue) · \(data.condition.reason)")
         try? (health.joined(separator: "\n") + "\n").write(to: state.appendingPathComponent("health.txt"), atomically: true, encoding: .utf8)
     }
 }

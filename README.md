@@ -6,7 +6,15 @@ The sampler takes a short snapshot. A process using 100% CPU occupies roughly on
 
 ## Open the dashboard
 
-Click the waveform in the macOS menu bar. **Overview** plots CPU and memory as percentages of system capacity. Choose the last hour, six hours or today. The graph starts at midnight at the earliest. Hover to see the nearest reading and busiest processes. Gaps longer than twelve minutes stay blank.
+Click the animated bars in the macOS menu bar. The header explains the colour. Reduce Motion keeps the icon still.
+
+- Green means the latest checks and load are normal.
+- Yellow flags CPU use of at least 75%, elevated memory or thermal pressure, a failed check, missing or stale data, or a recent incident.
+- Red flags CPU use of at least 90%, critical memory or thermal pressure, three failed checks or three incidents in ten minutes.
+
+CPU and memory come from the latest sample. The bars animate between checks. High RAM usage alone is normal when macOS reports low memory pressure.
+
+**Overview** plots CPU and memory as percentages of system capacity. Choose the last hour, six hours or today. The graph starts at midnight at the earliest. Hover to see the nearest reading and busiest processes. Gaps longer than twelve minutes stay blank.
 
 **Issues** separates current monitor checks from today’s alerts, freezes and unconfirmed recoveries. **Today** shows peak usage and recovery results. Individual processes can use multiple cores and exceed 100%.
 
@@ -34,7 +42,7 @@ Install the Xcode Command Line Tools. Run one command from this folder for each 
 | Remove agents and installed binaries, keeping local data | `./manage uninstall` |
 | Test with temporary data and simulated recovery | `./test` |
 
-The four agents load at login. The sampler exits between checks. The menu bar waveform turns into a warning triangle when the sampler is missing, a full sample is over twelve minutes late, a probe stops reporting for four minutes, or event service recovery loses permission. Allow one full sample after an upgrade. Open the menu for the latest reading, daily report, history and settings.
+The four agents load at login. The sampler exits between checks. The indicator warns when the sampler is missing, a full sample is over twelve minutes late, a probe stops reporting for four minutes, or event service recovery loses permission. Allow one full sample after an upgrade. Open the menu for the latest reading, daily report, history and settings.
 
 The daily report ranks the five highest CPU peaks and counts appearances among the busiest processes. It tracks memory use, stalls, thermal pressure and recovery results. Perfwatch saves the report and compresses logs at the first full sample after midnight. It retains the current day and 29 previous days. Migration preserves the original legacy rotated log separately.
 
