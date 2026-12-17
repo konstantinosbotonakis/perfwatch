@@ -5,6 +5,13 @@ zsh -n perfwatch
 ./build
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
+xcrun swiftc Diagnostics.swift DiagnosticsTests.swift -o "$tmp/check"
+"$tmp/check"
+printf '%s 1 10 0 /bin/zsh\n1 0 50 0 /sbin/launchd\n2 1 20 52 /usr/bin/com.eset.endpoint\n3 1 100 90 /bin/node\n4 3 100 81 /bin/git\n5 1 30 15 /Applications/ESET Example.app/Contents/MacOS/odfeeder\n' $$ |
+  build-output/bin/perfwatch-uiprobe diagnose "$tmp/mock.json" regular > "$tmp/diagnosis"
+grep -q 'ESET com.eset.endpoint=52' "$tmp/diagnosis"
+grep -q 'odfeeder: active' "$tmp/diagnosis"
+grep -q 'git <- node' "$tmp/diagnosis"
 export HOME="$tmp"
 unset PERFWATCH_STOP_DEV PERFWATCH_STOP_DOCKER PERFWATCH_RESTART_EVENTS
 mkdir "$tmp/mock"
@@ -30,6 +37,12 @@ run 2>"$tmp/errors" || { cat "$tmp/errors"; exit 1; }
 [[ -f $log.1 ]]
 grep -Eq ' load .*cpu [0-9.]+% idle .*pressure [124] .*top: .+' "$log"
 if grep -q sudo "$tmp/invocations"; then exit 1; fi
+# Use a deterministic hot process for burst and recovery timing checks.
+cat > "$tmp/mock/top" <<'MOCK'
+#!/bin/sh
+printf 'Processes: first\nProcesses: second\nCPU usage: 30%% user, 10%% sys, 60%% idle\nPhysMem: 5G used\n12345 85.0 node\n'
+MOCK
+chmod +x "$tmp/mock/top"
 # Missing stats must never count as another idle interval.
 cat > "$tmp/mock/docker" <<'MOCK'
 #!/bin/sh
@@ -37,7 +50,8 @@ case "$1" in
   context) echo desktop-linux ;;
   desktop) echo '{"Status": "running", "PauseType": ""}' ;;
   ps) if [ "$2" != --filter ]; then printf 'example\tgroup\n'; fi ;;
-  stats) exit 1 ;;
+  stats) if [ -f "$HOME/valid" ]; then printf 'example\t0.00%%\n'; else exit 1; fi ;;
+  inspect) if [ -f "$HOME/restarted" ]; then echo true; else echo false; fi ;;
   stop) touch "$HOME/stopped" ;;
 esac
 MOCK
@@ -46,7 +60,31 @@ unset DOCKER_HOST
 export PERFWATCH_STOP_DOCKER=1 PERFWATCH_DOCKER_BIN="$tmp/mock/docker"
 idle="$tmp/Library/Application Support/perfwatch/docker-idle"
 mkdir -p "$idle"
+state=${idle:h}
+rm -f "$state/last-regular"
 print 287 > "$idle/group"
 run
-[[ ! -e $tmp/stopped && ! -e $idle/group ]]
+[[ ! -e $tmp/stopped && ! -e $idle/group && -s $state/burst-until ]]
+run
+[[ $(<"$state/strikes/12345") == 1 ]]
+grep -q ' EXTRA ' "$log"
+# Exercise a real recovery decision using only the mock engine.
+touch "$tmp/valid"
+rm -f "$state/last-regular"
+print 287 > "$idle/group"
+run
+[[ -f $tmp/stopped && -s $state/recovery ]]
+stamp=$(<"$state/last-regular")
+run
+grep -q 'VERIFY docker example stopped | idle .* -> .* | used .* -> .* | pressure' "$log"
+grep -q ' EXTRA ' "$log"
+[[ $(<"$state/last-regular") == "$stamp" && ! -e $idle/group ]]
+touch "$tmp/restarted"
+print 'docker example 20% 5G 1' > "$state/recovery"
+run
+grep -q 'VERIFY docker example still-running .*idle +40.0 points, used +0 MiB' "$log"
+rm -f "$state/burst-until"
+size=$(stat -f %z "$log")
+run
+[[ $(stat -f %z "$log") == $size ]]
 print 'Smoke tests passed'

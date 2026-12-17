@@ -5,3 +5,5 @@
 !/perfwatch-uiprobe.swift
 !/build
 !/test
+!/Diagnostics.swift
+!/DiagnosticsTests.swift

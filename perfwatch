@@ -3,7 +3,7 @@
 umask 077
 STATE_DIR="$HOME/Library/Application Support/perfwatch"
 LOG_FILE="$HOME/Library/Logs/perfwatch.log"
-RUN_INTERVAL_MIN=5      # keep in sync with StartInterval in local.perfwatch.plist
+RUN_INTERVAL_MIN=5      # regular samples only, never count extra observations
 CPU_THRESHOLD=80        # percent of one core
 CPU_STRIKES=3           # consecutive runs above the threshold before alerting
 FSEVENTSD_MAX_MB=2048
@@ -58,6 +58,7 @@ descendants() {
 record_stall() {
   local kind=$1 stall_sec=$2 description=$3 top_cpu swap_used
   (( stall_sec >= STALL_LOG_SEC )) || return 0
+  touch "$STATE_DIR/stall-trigger"
   top_cpu=$(ps -Ao pcpu=,comm= -r | head -n 3 | awk '{cpu = $1; $1 = ""; name = $0; sub(/.*\//, "", name); printf "%s %s%%, ", name, cpu}')
   swap_used=$(sysctl -n vm.swapusage | awk '{print $6}')
   log "$kind ${stall_sec}s | pressure $(sysctl -n kern.memorystatus_vm_pressure_level) | swap used $swap_used | top: ${top_cpu%, }"
@@ -94,9 +95,106 @@ if [[ $1 == ui-stall ]]; then
   exit
 fi
 
+# launchd wakes once per minute. Only regular samples advance recovery counters.
+now=$(date +%s)
+regular_file="$STATE_DIR/last-regular"
+burst_file="$STATE_DIR/burst-until"
+pending="$STATE_DIR/recovery"
+mode=regular
+if [[ -f $regular_file ]]; then
+  age=$(( now - $(<"$regular_file") ))
+  if (( age >= 0 && age < RUN_INTERVAL_MIN * 60 - 5 )); then
+    mode=extra
+    if [[ ! -f $STATE_DIR/stall-trigger && ! -s $pending ]]; then
+      [[ -f $burst_file ]] && (( now <= $(<"$burst_file") )) || exit 0
+    fi
+  fi
+fi
+if [[ -f $STATE_DIR/stall-trigger ]]; then
+  rm -f "$STATE_DIR/stall-trigger"
+  print $(( now + 150 )) > "$burst_file"
+fi
+
 # The first top sample has no CPU baseline, so keep only the second one.
 sample=$(top -l 2 -s 3 -o cpu -n 12 -stats pid,cpu,command | awk '/^Processes:/ {n++} n == 2')
 process_lines=$(print -r -- "$sample" | awk '$1 ~ /^[0-9]+$/ && $3 != "top"')
+
+[[ -n $process_lines ]] || { log "ERROR empty top sample"; exit 1; }
+pressure=$(sysctl -n kern.memorystatus_vm_pressure_level)
+idle=$(print -r -- "$sample" | awk '/^CPU usage/ {print $(NF - 1)}')
+used=$(print -r -- "$sample" | awk '/^PhysMem/ {print $2}')
+top_three=$(print -r -- "$process_lines" | head -n 3 | awk '{name = $3; for (i = 4; i <= NF; i++) name = name " " $i; printf "%s %s%%, ", name, $2}')
+probe="${0:A:h}/perfwatch-uiprobe"
+details=$(ps -axo pid=,ppid=,rss=,pcpu=,comm= | "$probe" diagnose "$STATE_DIR/readings.json" "$mode") || {
+  log "ERROR process diagnostics unavailable"
+  details=""
+}
+for detail in ${(f)details}; do
+  case $detail in
+    PROCESS\ *|GROWTH\ *)
+      read -r kind target rest <<< "$detail"
+      [[ $target == <-> ]] || continue
+      cwd=$(lsof -a -p "$target" -d cwd -Fn 2>/dev/null | awk '/^n/ {sub(/^n/,""); sub(/.*\//,""); print; exit}')
+      [[ -n $cwd && $cwd != ${HOME:t} ]] && detail+=" | directory: $cwd"
+      if [[ $kind == GROWTH ]]; then
+        notify "growth-$target" "Sustained memory growth in PID $target. Check the local Perfwatch log."
+      fi ;;
+  esac
+  log "$detail"
+done
+
+docker_ready() {
+  [[ $PERFWATCH_STOP_DOCKER == 1 && -x $DOCKER && -z $DOCKER_HOST ]] || return 1
+  [[ $("$DOCKER" context show 2>/dev/null) == desktop-linux ]] || return 1
+  local info=$("$DOCKER" desktop status --format json 2>/dev/null)
+  [[ $info == *'"Status": "running"'* && $info == *'"PauseType": ""'* ]]
+}
+
+# Store pre-action system metrics and check each target on the next sample.
+track() {
+  print -r -- "$1 $2 $idle $used $pressure" >> "$pending"
+}
+if [[ -s $pending ]]; then
+  while read -r action target before_idle before_used before_pressure; do
+    result=unknown
+    case $action in
+      events)
+        replacement=$(pgrep -x fseventsd)
+        if [[ $replacement == <-> && $replacement != $target ]]; then
+          result="restarted pid=$replacement rss_kib=$(ps -o rss= -p "$replacement" | tr -d ' ')"
+        else
+          result=restart-unconfirmed
+        fi ;;
+      server)
+        if ps -p "$target" >/dev/null; then result=still-running; else result=exited; fi ;;
+      docker)
+        if docker_ready; then
+          running=$("$DOCKER" inspect --format '{{.State.Running}}' "$target" 2>/dev/null)
+          case $running in
+            false) result=stopped ;;
+            true) result=still-running ;;
+          esac
+        fi ;;
+    esac
+    change=$(awk -v a="$before_idle" -v b="$idle" -v x="$before_used" -v y="$used" '
+      function mib(n) {return (n+0) * (n ~ /G$/ ? 1024 : (n ~ /K$/ ? 1/1024 : 1))}
+      BEGIN {printf "idle %+.1f points, used %+.0f MiB", b-a, mib(y)-mib(x)}')
+    log "VERIFY $action $target $result | idle $before_idle -> $idle | used $before_used -> $used | pressure $before_pressure -> $pressure | $change"
+    if [[ $result == (unknown|still-running|restart-unconfirmed) ]]; then
+      notify "verify-$action" "Could not confirm $action recovery. Check the local Perfwatch log."
+    fi
+  done < "$pending"
+  rm -f "$pending"
+fi
+if [[ $mode == extra ]]; then
+  log "EXTRA idle $idle | used $used | pressure $pressure | top: ${top_three%, }"
+  exit 0
+fi
+print "$now" > "$regular_file"
+if (( pressure >= 2 || ${idle%\%} < 15 )) || [[ $details == *GROWTH* ]] ||
+   print -r -- "$process_lines" | awk '$2 + 0 >= 80 {hot=1} END {exit !hot}'; then
+  print $(( now + 150 )) > "$burst_file"
+fi
 
 # CPU: alert when the same PID stays above the threshold for CPU_STRIKES runs.
 typeset -A hot_cpu
@@ -125,9 +223,10 @@ done
 fseventsd_pid=$(pgrep -x fseventsd)
 fseventsd_mb=$(( $(ps -o rss= -p ${fseventsd_pid:-0} 2>/dev/null || print 0) / 1024 ))
 fseventsd_busy_min=$(( $(cat "$STATE_DIR/strikes/${fseventsd_pid:-0}" 2>/dev/null || print 0) * RUN_INTERVAL_MIN ))
-if (( fseventsd_mb > FSEVENTSD_MAX_MB || fseventsd_busy_min >= FSEVENTSD_CPU_STRIKES * RUN_INTERVAL_MIN )); then
+if [[ $fseventsd_pid == <-> ]] && (( fseventsd_mb > FSEVENTSD_MAX_MB || fseventsd_busy_min >= FSEVENTSD_CPU_STRIKES * RUN_INTERVAL_MIN )); then
   if [[ $PERFWATCH_RESTART_EVENTS == 1 ]] && sudo -n /usr/bin/killall fseventsd 2>/dev/null; then
-    notify fseventsd-restart "Restarted fseventsd. It used ${fseventsd_mb} MB and was busy for ${fseventsd_busy_min} minutes" 0
+    track events "$fseventsd_pid"
+    notify fseventsd-restart "Requested restart of fseventsd. It used ${fseventsd_mb} MB and was busy for ${fseventsd_busy_min} minutes" 0
   else
     notify fseventsd "fseventsd is using ${fseventsd_mb} MB. Busy for ${fseventsd_busy_min} minutes."
   fi
@@ -145,7 +244,8 @@ if [[ $PERFWATCH_STOP_DEV == 1 ]]; then
     while read -r pid parent elapsed command; do
       [[ $launchd_jobs == *" $pid "* ]] && continue
       kill -TERM $pid $(descendants $pid) 2>/dev/null || continue
-      log "STOPPED orphaned dev server PID $pid after $elapsed"
+      track server "$pid"
+      log "TERM orphaned dev server PID $pid after $elapsed"
       stopped_servers+=("$pid")
     done
   if (( ${#stopped_servers} )); then
@@ -155,16 +255,11 @@ if [[ $PERFWATCH_STOP_DEV == 1 ]]; then
 fi
 
 # A Docker engine query can wake a sleeping VM.
-docker_status=''
-if [[ $PERFWATCH_STOP_DOCKER == 1 && -x $DOCKER ]]; then
-  if [[ -z $DOCKER_HOST && $("$DOCKER" context show 2>/dev/null) == desktop-linux ]]; then
-    docker_status=$("$DOCKER" desktop status --format json 2>/dev/null)
-  fi
-fi
-if [[ $docker_status == *'"Status": "running"'* && $docker_status == *'"PauseType": ""'* ]]; then
+if docker_ready; then
   for name in $("$DOCKER" ps --filter status=restarting --format '{{.Names}}'); do
     (( $("$DOCKER" inspect --format '{{.RestartCount}}' $name) >= DOCKER_RESTART_LOOP )) || continue
     "$DOCKER" stop $name >/dev/null || continue
+    track docker "$name"
     notify "docker-loop-$name" "Stopped Docker container $name, which kept crashing and restarting" 0
   done
 
@@ -196,6 +291,7 @@ if [[ $docker_status == *'"Status": "running"'* && $docker_status == *'"PauseTyp
     print $idle_runs > "$idle_file"
     if (( idle_runs * RUN_INTERVAL_MIN >= DOCKER_IDLE_HOURS * 60 )); then
       "$DOCKER" stop ${=members} >/dev/null || continue
+      for member in ${=members}; do track docker "$member"; done
       rm -f "$idle_file"
       log "STOPPED idle Docker $group: ${members% }"
       notify "docker-idle-$group" "Stopped Docker $group after ${DOCKER_IDLE_HOURS} idle hours. Restart with: docker start ${members% }" 0
@@ -204,7 +300,6 @@ if [[ $docker_status == *'"Status": "running"'* && $docker_status == *'"PauseTyp
 fi
 
 # Memory pressure level from the kernel: 1 normal, 2 warning, 4 critical.
-pressure=$(sysctl -n kern.memorystatus_vm_pressure_level)
 if (( pressure >= 2 )); then
   largest=$(ps -axo rss=,comm= | sort -rn | head -n 3 | awk '{rss = $1; $1 = ""; name = $0; sub(/.*\//, "", name); printf "%s %.1f GB, ", name, rss / 1048576}')
   notify memory "Memory pressure is high (level $pressure). Largest: ${largest%, }"
@@ -237,5 +332,4 @@ stall_summary=$(awk -v cutoff="$stall_cutoff" '
 
 cpu_summary=$(print -r -- "$sample" | awk '/^CPU usage/ {print $(NF - 1), "idle"}')
 mem_summary=$(print -r -- "$sample" | awk '/^PhysMem/ {sub(/^PhysMem: /, ""); print}')
-top_three=$(print -r -- "$process_lines" | head -n 3 | awk '{name = $3; for (i = 4; i <= NF; i++) name = name " " $i; printf "%s %s%%, ", name, $2}')
 log "load $(sysctl -n vm.loadavg | awk '{print $2, $3, $4}') | cpu ${cpu_summary} | mem ${mem_summary} | pressure $pressure | disk ${free_gb} GB free | stalls ${stall_summary} | top: ${top_three%, }"

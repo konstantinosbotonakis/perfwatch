@@ -6,7 +6,7 @@ out="$PWD/build-output"
 bin="$HOME/Library/Application Support/perfwatch/bin"
 mkdir -p "$out/bin"
 install -m 755 perfwatch "$out/bin/perfwatch"
-xcrun swiftc -O perfwatch-uiprobe.swift -o "$out/bin/perfwatch-uiprobe"
+xcrun swiftc -O perfwatch-uiprobe.swift Diagnostics.swift -o "$out/bin/perfwatch-uiprobe"
 
 agent() {
   local label=$1 file="$out/$1.plist"
@@ -22,7 +22,7 @@ agent() {
   plutil -insert RunAtLoad -bool true "$file"
   plutil -insert StandardErrorPath -string "$HOME/Library/Logs/perfwatch.err.log" "$file"
   if [[ $label == local.perfwatch ]]; then
-    plutil -insert StartInterval -integer 300 "$file"
+    plutil -insert StartInterval -integer 60 "$file"
     plutil -insert Nice -integer 10 "$file"
     plutil -insert LowPriorityIO -bool true "$file"
     plutil -insert ProcessType -string Background "$file"

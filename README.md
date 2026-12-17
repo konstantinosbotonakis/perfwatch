@@ -4,6 +4,15 @@ Perfwatch samples CPU, memory pressure and free disk space every five minutes wh
 
 The sampler takes a short snapshot. A process using 100% CPU occupies roughly one core. The busiest process after a delay may have had nothing to do with it.
 
+## Read the local log
+
+The sampler wakes once a minute. Normally it takes a full sample every five minutes. High CPU, low idle time, memory pressure, sustained growth or a stall prompt extra observations for about two minutes. These observations never advance restart or idle counters.
+
+- `PROCESS` traces busy processes back through their parents. When available, the last directory name helps distinguish projects running the same tool.
+- `GROWTH` flags a rise of at least 512 MiB in resident memory across at least three consecutive increases. A fall, a process restart or a gap over twelve minutes resets the trend. Check whether memory falls again after the workload finishes.
+- `ESET` records scanner activity alongside busy processes and the largest observable disk transfers since the last regular sample. An active `odfeeder` suggests an on-demand scan. These records cannot identify a particular scanned file. macOS can restrict access to process counters.
+- `VERIFY` checks the target on the next sample after a recovery action. It compares system CPU idle, used memory and pressure before and after. More idle CPU or lower memory use suggests relief. Other workloads can affect the comparison. Unconfirmed actions trigger a notification.
+
 ## Build and test
 
 Install the Xcode Command Line Tools and run `./test`. It compiles the probe, checks the launch agents and runs the sampler with a temporary home directory and simulated notifications. It leaves launchd alone.
@@ -50,6 +59,6 @@ plutil -insert EnvironmentVariables.PERFWATCH_RESTART_EVENTS -string 1 build-out
 
 ## Privacy and release
 
-The monitor writes to `~/Library/Logs/perfwatch.log` and keeps one rotated copy. Counters live under `~/Library/Application Support/perfwatch`. Logs and notifications can contain process or container names. Generated agents contain absolute paths. Keep all of these private. Use synthetic examples in bug reports.
+The monitor writes to `~/Library/Logs/perfwatch.log` and keeps one rotated copy. Counters live under `~/Library/Application Support/perfwatch`. Logs can include process, project directory and container names. Notifications may show process or container names. The local baseline stores process IDs, start times and resource counters. Generated agents contain absolute paths. Keep all of these private. Use synthetic examples in bug reports.
 
 This project has no open-source licence yet. Choose a licence and review the full Git history for private data before publishing.
