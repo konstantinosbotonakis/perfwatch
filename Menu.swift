@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 import Foundation
 
 struct Check: Equatable {
@@ -99,6 +100,25 @@ func selfTest() {
         let bad = checks(state: root, now: now.addingTimeInterval(721), main: (1, ""), ui: (0, "state = waiting"), heartbeat: (1, ""), permission: false)
         expect(bad.allSatisfy { $0.problem != nil }, "unhealthy checks")
     } catch { fputs("FAIL: isolated fixture\n", stderr); exit(1) }
+    let timestamp = DateFormatter()
+    timestamp.locale = Locale(identifier: "en_US_POSIX")
+    timestamp.dateFormat = "yyyy-MM-dd HH:mm:ss"
+    let date = timestamp.date(from: "2026-01-02 12:00:00")!
+    let example = Timeline(log: """
+    2026-01-01 11:30:00 ALERT old
+    2026-01-02 11:30:00 load 1 | cpu 65% idle | mem 4G used | pressure 1 | disk 55 GB free | top: Example App 156.5%
+    2026-01-02 11:31:00 EXTRA idle 42.5% | used 512M | pressure 2 | top: Example App 90.0%
+    2026-01-02 11:33:00 load malformed
+    2026-01-02 11:35:00 UI_STALL 5.5s | top: Example App 56%
+    2026-01-02 11:35:00 ALERT The screen froze for 5.5 seconds
+    2026-01-02 11:45:00 VERIFY docker example stopped | idle 1 -> 2
+    2026-01-02 11:46:00 VERIFY server 1 still-running | idle 1 -> 2
+    """, now: date)
+    expect(example.samples.count == 2 && example.samples.first?.cpu == 35, "CPU used")
+    expect(example.samples.last?.memory == 0.5 && example.samples.last?.cpu == 57.5, "extra samples")
+    expect(example.disk == "55 GB free" && example.peaks["Example App"] == 156.5, "disk and CPU peaks")
+    expect(example.incidents.count == 2 && example.stalls == 1, "event deduplication and date filter")
+    expect(example.verified == 1 && example.unconfirmed == 1, "recovery outcomes")
     print("Self-test passed")
 }
 
@@ -111,16 +131,46 @@ final class MenuController: NSObject {
     var initialized = false
     var busy = false
     var timer: Timer?
+    let data = DashboardData()
+    let popover = NSPopover()
+
+    @objc func toggle() {
+        guard let button = status.button else { return }
+        if popover.isShown { popover.performClose(nil); return }
+        data.cursor = nil
+        data.error = nil
+        refresh()
+        popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+        popover.contentViewController?.view.window?.makeKey()
+    }
+
+    func open(_ key: String) {
+        let url: URL
+        switch key {
+        case "activity": url = URL(fileURLWithPath: "/System/Applications/Utilities/Activity Monitor.app")
+        case "log": url = log
+        default: url = state.appendingPathComponent(key)
+        }
+        if NSWorkspace.shared.open(url) { popover.performClose(nil) }
+        else { data.error = "Could not open \(url.lastPathComponent)." }
+    }
 
     init(label: String) { self.label = label; super.init() }
     func start() {
         status.button?.title = "◌"
+        status.button?.target = self
+        status.button?.action = #selector(toggle)
+        data.refresh = { [weak self] in self?.refresh() }
+        data.open = { [weak self] key in self?.open(key) }
+        popover.behavior = .transient
+        popover.contentViewController = NSHostingController(rootView: Dashboard(data: data))
         refresh()
         timer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in self?.refresh() }
     }
     func refresh() {
         guard !busy else { return }
         busy = true
+        data.refreshing = true
         let state = self.state, log = self.log, label = self.label
         DispatchQueue.global(qos: .utility).async {
             let prefix = "gui/\(getuid())/"
@@ -129,8 +179,14 @@ final class MenuController: NSObject {
             let heartbeat = command("/bin/launchctl", ["print", prefix + label + ".heartbeat"])
             let permission: Bool? = main.0 == 0 && restartEnabled(main.1) ? command("/usr/bin/sudo", ["-n", "-l", "/usr/bin/killall", "fseventsd"]).0 == 0 : nil
             let results = checks(state: state, now: Date(), main: main, ui: ui, heartbeat: heartbeat, permission: permission)
-            let summary = sampleSummary(tail(log))
-            DispatchQueue.main.async { self.show(results, summary: summary, recovery: permission) }
+            let now = Date()
+            let text = (try? String(contentsOf: log, encoding: .utf8)) ?? tail(log)
+            let timeline = Timeline(log: text, now: now)
+            DispatchQueue.main.async {
+                self.data.now = now
+                self.data.timeline = timeline
+                self.show(results, summary: sampleSummary(text), recovery: permission)
+            }
         }
     }
     func show(_ results: [Check], summary: String, recovery: Bool?) {
@@ -140,9 +196,9 @@ final class MenuController: NSObject {
         status.button?.title = ""
         status.button?.image = NSImage(systemSymbolName: icon, accessibilityDescription: "Perfwatch")
         status.button?.toolTip = problems.isEmpty ? "Perfwatch healthy" : "Perfwatch needs attention"
-        let menu = NSMenu()
-        func info(_ title: String) { let item = NSMenuItem(title: title, action: nil, keyEquivalent: ""); item.isEnabled = false; menu.addItem(item) }
-        info(problems.isEmpty ? "Health: OK" : "Health: attention needed")
+        data.refreshing = false
+        data.problems = problems.map { "\($0.name) · \($0.problem ?? "")" }
+        var health = [problems.isEmpty ? "Health: OK" : "Health: attention needed"]
         let thermal: String
         switch ProcessInfo.processInfo.thermalState {
         case .nominal: thermal = "Nominal"
@@ -151,11 +207,11 @@ final class MenuController: NSObject {
         case .critical: thermal = "Critical"
         @unknown default: thermal = "Unknown"
         }
-        info("Thermal: \(thermal)")
-        info(summary)
+        data.thermal = thermal
+        health += ["Thermal: \(thermal)", summary]
         for check in results {
             let value = check.problem ?? (check.name == "Event recovery" && recovery == nil ? "disabled or unknown" : "OK")
-            info("\(check.name): \(value)")
+            health.append("\(check.name): \(value)")
             if initialized, let old = previous[check.name], old != value {
                 let message = "\(check.name): \(value)"
                 DispatchQueue.global(qos: .utility).async {
@@ -165,32 +221,25 @@ final class MenuController: NSObject {
             previous[check.name] = value
         }
         initialized = true
-        menu.addItem(.separator())
-        for (title, action) in [("Open daily report", #selector(openDaily)), ("Open log", #selector(openLog)), ("Open config", #selector(openConfig)), ("Open history", #selector(openHistory))] {
-            let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
-            item.target = self
-            menu.addItem(item)
-        }
-        status.menu = menu
-        let health = menu.items.filter { !$0.isSeparatorItem && $0.action == nil }.map(\.title)
+        data.checks = Array(health.dropFirst(3))
         try? (health.joined(separator: "\n") + "\n").write(to: state.appendingPathComponent("health.txt"), atomically: true, encoding: .utf8)
     }
-    @objc func openDaily() { NSWorkspace.shared.open(state.appendingPathComponent("daily.txt")) }
-    @objc func openLog() { NSWorkspace.shared.open(log) }
-    @objc func openConfig() { NSWorkspace.shared.open(state.appendingPathComponent("config.plist")) }
-    @objc func openHistory() { NSWorkspace.shared.open(state.appendingPathComponent("history")) }
 }
 
-if CommandLine.arguments.count == 2 && CommandLine.arguments[1] == "--test" {
-    selfTest()
-} else if CommandLine.arguments.count == 2 && !CommandLine.arguments[1].isEmpty && !CommandLine.arguments[1].hasPrefix("-") {
-    umask(0o077)
-    let app = NSApplication.shared
-    app.setActivationPolicy(.accessory)
-    let controller = MenuController(label: CommandLine.arguments[1])
-    controller.start()
-    app.run()
-} else {
-    fputs("Usage: perfwatch-menu <main-launchd-label> | --test\n", stderr)
-    exit(2)
+@main struct MenuApp {
+    static func main() {
+        if CommandLine.arguments.count == 2 && CommandLine.arguments[1] == "--test" {
+            selfTest()
+        } else if CommandLine.arguments.count == 2 && !CommandLine.arguments[1].isEmpty && !CommandLine.arguments[1].hasPrefix("-") {
+            umask(0o077)
+            let app = NSApplication.shared
+            app.setActivationPolicy(.accessory)
+            let controller = MenuController(label: CommandLine.arguments[1])
+            controller.start()
+            app.run()
+        } else {
+            fputs("Usage: perfwatch-menu <main-launchd-label> | --test\n", stderr)
+            exit(2)
+        }
+    }
 }

@@ -4,6 +4,14 @@ Perfwatch samples CPU, memory pressure and free disk space every five minutes wh
 
 The sampler takes a short snapshot. A process using 100% CPU occupies roughly one core. The busiest process after a delay may have had nothing to do with it.
 
+## Open the dashboard
+
+Click the waveform in the macOS menu bar. **Overview** plots CPU and memory as percentages of system capacity. Choose the last hour, six hours or today. The graph starts at midnight at the earliest. Hover to see the nearest reading and busiest processes. Gaps longer than twelve minutes stay blank.
+
+**Issues** separates current monitor checks from today’s alerts, freezes and unconfirmed recoveries. **Today** shows peak usage and recovery results. Individual processes can use multiple cores and exceed 100%.
+
+The refresh button reads the latest data and reruns health checks. It leaves the sampler schedule and recovery counters alone. Open Activity Monitor, the daily report or the log from the bottom row. The ellipsis menu opens history, configuration and health checks.
+
 ## Read the local log
 
 The sampler wakes once a minute. Normally it takes a full sample every five minutes. High CPU, low idle time, memory pressure, sustained growth or a stall prompt extra observations for about two minutes. These observations never advance restart or idle counters.
