@@ -1,4 +1,5 @@
 import AppKit
+import QuartzCore
 import SwiftUI
 import Foundation
 
@@ -131,37 +132,63 @@ func selfTest() {
     expect(level(0, thermal: "Critical") == .critical && level(0, failures: 1) == .caution, "health")
     expect(level(2, events: 3) == .critical && level(99, age: 721) == .caution, "recent and stale")
     expect(example.recent == 0, "past events expire")
-    let frames = meterFrames(.good)
-    expect(!frames[0].isTemplate && frames.count == 12, "colour animation")
+    let meter = MeterView(frame: NSRect(x: 0, y: 0, width: 28, height: 22))
+    meter.display(.good, animate: true)
+    expect(meter.bars.count == 5 && meter.bars.allSatisfy { $0.animation(forKey: "pulse") != nil }, "animated bars")
+    meter.display(.caution, animate: false)
+    expect(meter.bars.allSatisfy { $0.animation(forKey: "pulse") == nil }, "reduce motion")
     print("Self-test passed")
 }
 
-// Pre-render each cycle so the animation never polls the sampler or redraws the dashboard.
-func meterFrames(_ level: Level) -> [NSImage] {
-    let color = level.color
-    return (0..<12).map { frame in
-        let image = NSImage(size: NSSize(width: 22, height: 18), flipped: false) { _ in
-            for bar in 0..<5 {
-                let phase = Double(frame) * .pi / 6 - Double(bar) * 1.2
-                let height = 4 + [3.0, 7, 11, 7, 3][bar] * (0.66 + 0.34 * cos(phase))
-                let rect = NSRect(x: 1.5 + Double(bar) * 4, y: (18 - height) / 2, width: 3, height: height)
-                let path = NSBezierPath(roundedRect: rect, xRadius: 1.5, yRadius: 1.5)
-                NSColor.black.withAlphaComponent(0.38).setStroke()
-                path.lineWidth = 1.3
-                path.stroke()
-                color.setFill()
-                path.fill()
-            }
-            return true
+// The compositor animates the five layers. Clicks still go to the status button.
+final class MeterView: NSView {
+    let bars = (0..<5).map { _ in CALayer() }
+    private var current: Level?
+    private var animated = false
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func layout() {
+        super.layout()
+        for (index, bar) in bars.enumerated() {
+            bar.position = CGPoint(x: bounds.midX + CGFloat(index - 2) * 4, y: bounds.midY)
         }
-        image.isTemplate = false
-        image.accessibilityDescription = "Perfwatch · " + level.rawValue
-        return image
+    }
+
+    func display(_ level: Level, animate: Bool) {
+        guard current != level || animate != animated else { return }
+        current = level
+        animated = animate
+        wantsLayer = true
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        for (index, bar) in bars.enumerated() {
+            if bar.superlayer == nil { layer?.addSublayer(bar) }
+            bar.bounds = CGRect(x: 0, y: 0, width: 3.5, height: [7, 12, 16, 12, 7][index])
+            bar.cornerRadius = 1.75
+            bar.borderWidth = 0.5
+            bar.borderColor = NSColor.black.withAlphaComponent(0.38).cgColor
+            bar.backgroundColor = level.color.cgColor
+            bar.removeAnimation(forKey: "pulse")
+            if animate {
+                let pulse = CABasicAnimation(keyPath: "transform.scale.y")
+                pulse.fromValue = 0.48
+                pulse.toValue = 1.0
+                pulse.autoreverses = true
+                pulse.duration = 1.2
+                pulse.timeOffset = Double(index) * 0.44
+                pulse.repeatCount = .infinity
+                pulse.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                bar.add(pulse, forKey: "pulse")
+            }
+        }
+        CATransaction.commit()
+        needsLayout = true
     }
 }
 
 final class MenuController: NSObject {
-    let status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+    let status = NSStatusBar.system.statusItem(withLength: 28)
     let state = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/perfwatch")
     let log = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/perfwatch.log")
     let label: String
@@ -171,33 +198,14 @@ final class MenuController: NSObject {
     var timer: Timer?
     let data = DashboardData()
     let popover = NSPopover()
-    var animation: Timer?
-    var currentLevel: Level?
-    var frames = [NSImage]()
-    var frame = 0
+    let meter = MeterView(frame: .zero)
 
     func updateIcon() {
         let condition = data.condition
         let description = "Perfwatch · \(condition.level.rawValue) · \(condition.reason)"
         status.button?.toolTip = description
         status.button?.setAccessibilityLabel(description)
-        let animate = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        guard currentLevel != condition.level || animate != (animation != nil) else { return }
-        currentLevel = condition.level
-        animation?.invalidate()
-        animation = nil
-        frames = meterFrames(condition.level)
-        frame = 0
-        status.button?.image = frames[0]
-        guard animate else { return }
-        let timer = Timer(timeInterval: 0.20, repeats: true) { [weak self] _ in
-            guard let self else { return }
-            self.frame = (self.frame + 1) % self.frames.count
-            self.status.button?.image = self.frames[self.frame]
-        }
-        timer.tolerance = 0.04
-        RunLoop.main.add(timer, forMode: .common)
-        animation = timer
+        meter.display(condition.level, animate: !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
     }
 
     func sizeDashboard(available: NSSize) {
@@ -233,7 +241,13 @@ final class MenuController: NSObject {
 
     init(label: String) { self.label = label; super.init() }
     func start() {
-        status.button?.title = "◌"
+        if let button = status.button {
+            button.title = ""
+            meter.frame = button.bounds
+            meter.autoresizingMask = [.width, .height]
+            button.addSubview(meter)
+            updateIcon()
+        }
         status.button?.target = self
         status.button?.action = #selector(toggle)
         data.refresh = { [weak self] in self?.refresh() }
@@ -271,7 +285,6 @@ final class MenuController: NSObject {
     func show(_ results: [Check], summary: String, recovery: Bool?) {
         busy = false
         let problems = results.filter { $0.problem != nil }
-        status.button?.title = ""
         data.refreshing = false
         data.problems = problems.map { "\($0.name) · \($0.problem ?? "")" }
         var health = [problems.isEmpty ? "Health: OK" : "Health: attention needed"]
