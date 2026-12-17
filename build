@@ -6,7 +6,9 @@ out="$PWD/build-output"
 bin="$HOME/Library/Application Support/perfwatch/bin"
 mkdir -p "$out/bin"
 install -m 755 perfwatch "$out/bin/perfwatch"
-xcrun swiftc -O perfwatch-uiprobe.swift Diagnostics.swift -o "$out/bin/perfwatch-uiprobe"
+install -m 600 Recovery.zsh config.example.plist "$out/bin/"
+xcrun swiftc -O Menu.swift -o "$out/bin/perfwatch-menu"
+xcrun swiftc -O perfwatch-uiprobe.swift Diagnostics.swift History.swift -o "$out/bin/perfwatch-uiprobe"
 
 agent() {
   local label=$1 file="$out/$1.plist"
@@ -35,3 +37,4 @@ agent() {
 agent local.perfwatch /bin/zsh -f "$bin/perfwatch"
 agent local.perfwatch.heartbeat /bin/zsh -f "$bin/perfwatch" heartbeat
 agent local.perfwatch.uiprobe "$bin/perfwatch-uiprobe"
+agent local.perfwatch.menu "$bin/perfwatch-menu" local.perfwatch

@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>ALERT_COOLDOWN_SEC</key>
+	<integer>3600</integer>
+	<key>CPU_STRIKES</key>
+	<integer>3</integer>
+	<key>CPU_THRESHOLD</key>
+	<integer>80</integer>
+	<key>DEV_IDLE_MIN</key>
+	<integer>60</integer>
+	<key>DISK_MIN_GB</key>
+	<integer>40</integer>
+	<key>DOCKER_IDLE_CPU</key>
+	<integer>5</integer>
+	<key>DOCKER_IDLE_HOURS</key>
+	<integer>24</integer>
+	<key>DOCKER_RESTART_LOOP</key>
+	<integer>10</integer>
+	<key>FSEVENTSD_CPU_STRIKES</key>
+	<integer>6</integer>
+	<key>FSEVENTSD_MAX_MB</key>
+	<integer>2048</integer>
+	<key>GROWTH_MB</key>
+	<integer>512</integer>
+	<key>PROTECTED_CONTAINERS</key>
+	<array/>
+	<key>PROTECTED_PROCESSES</key>
+	<array/>
+	<key>PROTECTED_PROJECTS</key>
+	<array/>
+	<key>RECOVERY_COOLDOWN_SEC</key>
+	<integer>3600</integer>
+	<key>STALL_ALERT_COOLDOWN_SEC</key>
+	<integer>600</integer>
+	<key>STALL_ALERT_SEC</key>
+	<integer>5</integer>
+	<key>STALL_LOG_SEC</key>
+	<integer>2</integer>
+</dict>
+</plist>

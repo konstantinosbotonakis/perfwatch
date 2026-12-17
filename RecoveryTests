@@ -1,0 +1,80 @@
+#!/bin/zsh -f
+set -e
+cd "${0:A:h}"
+source Recovery.zsh
+STATE_DIR=$(mktemp -d)
+trap 'rm -rf "$STATE_DIR"' EXIT
+mkdir "$STATE_DIR"/{quiet,cooldowns}
+now=1000
+RECOVERY_COOLDOWN_SEC=3600
+reserve_action events
+if reserve_action events; then exit 1; fi
+now=4600
+reserve_action events
+if quiet_for server-5 id1 600; then exit 1; fi
+now=4900
+if quiet_for server-5 id1 600; then exit 1; fi
+now=5200
+quiet_for server-5 id1 600
+if quiet_for server-5 id2 600; then exit 1; fi
+now=6000
+if quiet_for server-5 id2 600; then exit 1; fi
+
+typeset -A protected_process protected_container protected_project
+launchd_jobs=" "
+probe=mock_probe
+mock_probe() { print '1234:45:1:2'; }
+mock_connections=LISTEN
+lsof() { print -r -- p1234; print "TST=$mock_connections"; }
+ps() { print "0.0 /usr/bin/node"; }
+server_snapshot 1234 >/dev/null
+mock_connections=ESTABLISHED
+if server_snapshot 1234; then exit 1; fi
+mock_connections=LISTEN
+protected_process[node]=1
+if server_snapshot 1234; then exit 1; fi
+unset 'protected_process[node]'
+launchd_jobs=" 1234 "
+if server_snapshot 1234; then exit 1; fi
+
+DOCKER=mock_engine
+DOCKER_IDLE_CPU=5
+DOCKER_IDLE_HOURS=1
+DOCKER_RESTART_LOOP=10
+traffic=1
+writes=0
+service=running
+mock_engine() {
+  case "$1" in
+    ps) printf 'abc123abc123\tweb\t%s\tgroup\n' "$service" ;;
+    stats) printf 'abc123abc123\t0.00%%\t%sB / 0B\t%sB / 0B\n' "$traffic" "$writes" ;;
+    inspect) print 12 ;;
+    stop) touch "$STATE_DIR/stop" ;;
+  esac
+}
+track() { :; }
+log() { :; }
+notify() { :; }
+recover_docker
+for i in {1..11}; do (( now += 300 )); recover_docker; done
+(( now += 300 ))
+traffic=2
+recover_docker
+[[ ! -f "$STATE_DIR/stop" ]]
+(( now += 300 ))
+writes=2
+recover_docker
+[[ $(cut -d' ' -f1 "$STATE_DIR/quiet/docker-project-group") == $now ]]
+protected_project[group]=1
+recover_docker
+[[ ! -f "$STATE_DIR/quiet/docker-project-group" ]]
+service=restarting
+recover_docker
+unset 'protected_project[group]'
+protected_container[web]=1
+recover_docker
+[[ ! -f "$STATE_DIR/stop" ]]
+unset 'protected_container[web]'
+recover_docker
+[[ -f "$STATE_DIR/stop" ]]
+print 'Recovery safeguards passed'

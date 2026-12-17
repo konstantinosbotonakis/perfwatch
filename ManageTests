@@ -1,0 +1,110 @@
+#!/usr/bin/env python3
+import os, plistlib, subprocess, tempfile, unittest
+from pathlib import Path
+
+MANAGE = Path(__file__).resolve().with_name('manage')
+
+class ManageTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.home = self.root / 'home'
+        self.home.mkdir()
+        self.checkout = self.root / 'checkout'
+        self.checkout.mkdir()
+        (self.checkout / 'manage').write_bytes(MANAGE.read_bytes())
+        (self.checkout / 'manage').chmod(0o755)
+        self.bin = self.home / 'Library/Application Support/perfwatch/bin'
+        self.agents = self.home / 'Library/LaunchAgents'
+        self.mock = self.root / 'mock'
+        self.mock.mkdir()
+        stub = self.mock / 'launchctl'
+        stub.write_text('''#!/bin/sh
+printf '%s\\n' "$*" >> "$CALLS"
+case "$1" in
+ print) exit 0 ;;
+ bootstrap) if [ -f "$FAIL_ONCE" ]; then rm "$FAIL_ONCE"; exit 1; fi ;;
+esac
+exit 0
+''')
+        stub.chmod(0o755)
+        self.env = dict(os.environ, HOME=str(self.home), PATH=str(self.mock) + ':' + os.environ['PATH'], CALLS=str(self.root / 'calls'), FAIL_ONCE=str(self.root / 'fail'))
+        out = self.checkout / 'build-output'
+        (out / 'bin').mkdir(parents=True)
+        for name in ('perfwatch', 'perfwatch-uiprobe', 'perfwatch-menu', 'Recovery.zsh'):
+            (out / 'bin' / name).write_text('new ' + name)
+        for suffix, name in (('', 'perfwatch'), ('.heartbeat', 'perfwatch'), ('.uiprobe', 'perfwatch-uiprobe'), ('.menu', 'perfwatch-menu')):
+            args = [str(self.bin / name)] + (['local.perfwatch'] if suffix == '.menu' else [])
+            self.put(out / ('local.perfwatch' + suffix + '.plist'), {'Label': 'local.perfwatch' + suffix, 'ProgramArguments': args})
+        self.put(out / 'bin/config.example.plist', {'threshold': 5})
+        build = self.checkout / 'build'
+        build.write_text('#!/bin/sh\necho build >> "$BUILD_CALLS"\n')
+        build.chmod(0o755)
+        self.env['BUILD_CALLS'] = str(self.root / 'build_calls')
+
+    def put(self, path, obj):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(plistlib.dumps(obj))
+
+    def run_manage(self, action, ok=True):
+        p = subprocess.run([str(self.checkout / 'manage'), action], env=self.env, capture_output=True, text=True)
+        self.assertEqual(p.returncode == 0, ok, p.stderr)
+        return p
+
+    def test_install_and_uninstall_preserve_data(self):
+        self.run_manage('install')
+        self.assertTrue((self.root / 'build_calls').exists())
+        self.assertTrue((self.bin / 'Recovery.zsh').exists())
+        self.assertTrue((self.bin / 'config.example.plist').exists())
+        config = self.bin.parent / 'config.plist'
+        self.assertEqual(plistlib.loads(config.read_bytes()), {'threshold': 5})
+        report = self.bin.parent / 'report.txt'
+        report.write_text('keep')
+        self.run_manage('uninstall')
+        self.assertTrue(config.exists())
+        self.assertEqual(report.read_text(), 'keep')
+        self.assertFalse((self.bin / 'perfwatch').exists())
+
+    def test_legacy_migration_and_failed_bootstrap_rollback(self):
+        legacy = self.agents / 'example.perfwatch.plist'
+        old = {'Label': 'example.perfwatch', 'ProgramArguments': ['/bin/zsh', str(self.home / '.local/bin/perfwatch')], 'EnvironmentVariables': {'PERFWATCH_STOP_DOCKER': '1', 'PERFWATCH_DOCKER_BIN': '/opt/example/docker'}}
+        self.put(legacy, old)
+        self.run_manage('upgrade')
+        migrated = plistlib.loads(legacy.read_bytes())
+        self.assertEqual(migrated['Label'], old['Label'])
+        menu = plistlib.loads((self.agents / 'local.perfwatch.menu.plist').read_bytes())
+        self.assertEqual(menu['ProgramArguments'][-1], old['Label'])
+        self.assertEqual(migrated['EnvironmentVariables'], old['EnvironmentVariables'])
+        before = legacy.read_bytes()
+        executable = (self.bin / 'perfwatch').read_bytes()
+        (self.root / 'fail').touch()
+        self.run_manage('upgrade', ok=False)
+        self.assertEqual(legacy.read_bytes(), before)
+        self.assertEqual((self.bin / 'perfwatch').read_bytes(), executable)
+        self.assertIn('bootstrap gui/', (self.root / 'calls').read_text())
+
+    def test_unrelated_agent_collision_is_untouched(self):
+        path = self.agents / 'local.perfwatch.plist'
+        self.put(path, {'Label': 'other', 'ProgramArguments': ['/bin/true']})
+        before = path.read_bytes()
+        self.run_manage('install', ok=False)
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_failed_build_leaves_existing_install_untouched(self):
+        self.run_manage('install')
+        before = (self.bin / 'perfwatch').read_bytes()
+        calls = (self.root / 'calls').read_text()
+        (self.checkout / 'build').write_text('#!/bin/sh\nexit 1\n')
+        self.run_manage('upgrade', ok=False)
+        self.assertEqual((self.bin / 'perfwatch').read_bytes(), before)
+        self.assertEqual((self.root / 'calls').read_text(), calls)
+
+    def test_unowned_bin_collision_is_untouched(self):
+        self.bin.mkdir(parents=True)
+        target = self.bin / 'Recovery.zsh'
+        target.write_text('unrelated')
+        self.run_manage('install', ok=False)
+        self.assertEqual(target.read_text(), 'unrelated')
+
+if __name__ == '__main__': unittest.main()

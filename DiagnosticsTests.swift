@@ -15,6 +15,12 @@ import Foundation
         for var current in [point(4, 1000, start: 7), point(4, 500), point(8, 1000)] {
             precondition(!current.compare(previous) && current.rises == 0)
         }
+        var noisy = point(0, 200)
+        for (i, value) in [400, 390, 600, 590, 800].enumerated() {
+            var current = point(i + 1, value)
+            precondition(current.compare(noisy) == (i == 4))
+            noisy = current
+        }
         var small = point(0, 100)
         for step in 1...5 {
             var current = point(step, 100 + step)

@@ -3,8 +3,13 @@ set -eu
 cd "${0:A:h}"
 zsh -n perfwatch
 ./build
+./ManageTests
+./RecoveryTests
+build-output/bin/perfwatch-menu --test
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
+xcrun swiftc History.swift HistoryTests.swift -o "$tmp/history"
+"$tmp/history"
 xcrun swiftc Diagnostics.swift DiagnosticsTests.swift -o "$tmp/check"
 "$tmp/check"
 printf '%s 1 10 0 /bin/zsh\n1 0 50 0 /sbin/launchd\n2 1 20 52 /usr/bin/com.eset.endpoint\n3 1 100 90 /bin/node\n4 3 100 81 /bin/git\n5 1 30 15 /Applications/ESET Example.app/Contents/MacOS/odfeeder\n' $$ |
@@ -31,10 +36,12 @@ run ui-stall 5.5
 run ui-stall 6.5
 [[ $(wc -l < "$tmp/invocations") -eq 1 ]]
 grep -q osascript "$tmp/invocations"
-mkfile -n 2m "$log"
+printf 'bad plist' > "$tmp/bad"
+if build-output/bin/perfwatch-uiprobe config config.example.plist "$tmp/bad" 2>/dev/null; then exit 1; fi
 run 2>"$tmp/errors" || { cat "$tmp/errors"; exit 1; }
 [[ ! -s $tmp/errors ]] || { cat "$tmp/errors"; exit 1; }
-[[ -f $log.1 ]]
+[[ -f "$HOME/Library/Application Support/perfwatch/daily.txt" ]]
+grep -q 'THERMAL ' "$log"
 grep -Eq ' load .*cpu [0-9.]+% idle .*pressure [124] .*top: .+' "$log"
 if grep -q sudo "$tmp/invocations"; then exit 1; fi
 # Use a deterministic hot process for burst and recovery timing checks.
@@ -47,10 +54,10 @@ chmod +x "$tmp/mock/top"
 cat > "$tmp/mock/docker" <<'MOCK'
 #!/bin/sh
 case "$1" in
-  context) echo desktop-linux ;;
+  context) if [ "$2" = inspect ]; then echo "unix://$HOME/.docker/run/docker.sock"; else echo desktop-linux; fi ;;
   desktop) echo '{"Status": "running", "PauseType": ""}' ;;
-  ps) if [ "$2" != --filter ]; then printf 'example\tgroup\n'; fi ;;
-  stats) if [ -f "$HOME/valid" ]; then printf 'example\t0.00%%\n'; else exit 1; fi ;;
+  ps) if [ "$2" != --filter ]; then printf 'abc123abc123\texample\trunning\tgroup\n'; fi ;;
+  stats) if [ -f "$HOME/valid" ]; then printf 'abc123abc123\t0.00%%\t0B / 0B\t0B / 0B\n'; else exit 1; fi ;;
   inspect) if [ -f "$HOME/restarted" ]; then echo true; else echo false; fi ;;
   stop) touch "$HOME/stopped" ;;
 esac
@@ -58,27 +65,27 @@ MOCK
 chmod +x "$tmp/mock/docker"
 unset DOCKER_HOST
 export PERFWATCH_STOP_DOCKER=1 PERFWATCH_DOCKER_BIN="$tmp/mock/docker"
-idle="$tmp/Library/Application Support/perfwatch/docker-idle"
+idle="$tmp/Library/Application Support/perfwatch/quiet"
 mkdir -p "$idle"
 state=${idle:h}
 rm -f "$state/last-regular"
-print 287 > "$idle/group"
+print "$(( $(date +%s) - 86500 )) $(( $(date +%s) - 300 )) abc123abc123:0B/0B:0B/0B," > "$idle/docker-project-group"
 run
-[[ ! -e $tmp/stopped && ! -e $idle/group && -s $state/burst-until ]]
+[[ ! -e $tmp/stopped && ! -e $idle/docker-project-group && -s $state/burst-until ]]
 run
 [[ $(<"$state/strikes/12345") == 1 ]]
 grep -q ' EXTRA ' "$log"
 # Exercise a real recovery decision using only the mock engine.
 touch "$tmp/valid"
 rm -f "$state/last-regular"
-print 287 > "$idle/group"
+print "$(( $(date +%s) - 86500 )) $(( $(date +%s) - 300 )) abc123abc123:0B/0B:0B/0B," > "$idle/docker-project-group"
 run
 [[ -f $tmp/stopped && -s $state/recovery ]]
 stamp=$(<"$state/last-regular")
 run
-grep -q 'VERIFY docker example stopped | idle .* -> .* | used .* -> .* | pressure' "$log"
+grep -q 'VERIFY docker abc123abc123 stopped | idle .* -> .* | used .* -> .* | pressure' "$log"
 grep -q ' EXTRA ' "$log"
-[[ $(<"$state/last-regular") == "$stamp" && ! -e $idle/group ]]
+[[ $(<"$state/last-regular") == "$stamp" && ! -e $idle/docker-project-group ]]
 touch "$tmp/restarted"
 print 'docker example 20% 5G 1' > "$state/recovery"
 run

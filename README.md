@@ -9,56 +9,53 @@ The sampler takes a short snapshot. A process using 100% CPU occupies roughly on
 The sampler wakes once a minute. Normally it takes a full sample every five minutes. High CPU, low idle time, memory pressure, sustained growth or a stall prompt extra observations for about two minutes. These observations never advance restart or idle counters.
 
 - `PROCESS` traces busy processes back through their parents. When available, the last directory name helps distinguish projects running the same tool.
-- `GROWTH` flags a rise of at least 512 MiB in resident memory across at least three consecutive increases. A fall, a process restart or a gap over twelve minutes resets the trend. Check whether memory falls again after the workload finishes.
+- `GROWTH` flags a rise of at least 512 MiB in resident memory across at least three increases. Up to two flat or falling readings can interrupt growth. A fall over 64 MiB, a return to baseline, a process restart or a gap over twelve minutes resets the trend. Check whether memory falls again after the workload finishes.
 - `ESET` records scanner activity alongside busy processes and the largest observable disk transfers since the last regular sample. An active `odfeeder` suggests an on-demand scan. These records cannot identify a particular scanned file. macOS can restrict access to process counters.
 - `VERIFY` checks the target on the next sample after a recovery action. It compares system CPU idle, used memory and pressure before and after. More idle CPU or lower memory use suggests relief. Other workloads can affect the comparison. Unconfirmed actions trigger a notification.
+- `THERMAL` shows the pressure macOS reports. Serious or critical pressure can limit performance. It does not identify which process caused the heat.
+- `DISK` lists up to five applications with the most observed writes when free space falls below 40 GiB. Writes include overwrites and can exceed the space actually consumed.
 
-## Build and test
+## Install and manage
 
-Install the Xcode Command Line Tools and run `./test`. It compiles the probe, checks the launch agents and runs the sampler with a temporary home directory and simulated notifications. It leaves launchd alone.
+Install the Xcode Command Line Tools. Run one command from this folder for each operation.
 
-## Install for the current user
+| Task | Command |
+| --- | --- |
+| Install for your account | `./manage install` |
+| Build and upgrade, keeping local settings | `./manage upgrade` |
+| Remove agents and installed binaries, keeping local data | `./manage uninstall` |
+| Test with temporary data and simulated recovery | `./test` |
 
-Check for an older installation first with `launchctl list | grep perfwatch`. Running two copies can corrupt counters and repeat recovery actions. These instructions assume a fresh installation.
+The four agents load at login. The sampler exits between checks. The menu bar waveform turns into a warning triangle when the sampler is missing, a full sample is over twelve minutes late, a probe stops reporting for four minutes, or event service recovery loses permission. Allow one full sample after an upgrade. Open the menu for the latest reading, daily report, history and settings.
 
-```sh
-./build
-mkdir -p "$HOME/Library/Application Support/perfwatch/bin" "$HOME/Library/LaunchAgents" "$HOME/Library/Logs"
-install -m 755 build-output/bin/* "$HOME/Library/Application Support/perfwatch/bin/"
-for file in build-output/*.plist; do
-  dest="$HOME/Library/LaunchAgents/${file##*/}"
-  install -m 600 "$file" "$dest"
-  launchctl bootstrap "gui/$(id -u)" "$dest"
-done
-```
+The daily report ranks the five highest CPU peaks and counts appearances among the busiest processes. It tracks memory use, stalls, thermal pressure and recovery results. Perfwatch saves the report and compresses logs at the first full sample after midnight. It retains the current day and 29 previous days. Migration preserves the original legacy rotated log separately.
 
-The agents load at each login. Check the sampler with `launchctl print "gui/$(id -u)/local.perfwatch"`. It exits between samples. The heartbeat and probe stay running. Allow notifications from the script host if macOS asks.
+## Configure thresholds and exclusions
 
-To uninstall, run the following. This keeps your logs and counters.
+Open `config.plist` from the menu. The installed copy lives in `~/Library/Application Support/perfwatch`. See [the defaults](config.example.plist) for the available positive integer thresholds. The sampler reads changes on its next invocation. Upgrade to reload settings in the continuous heartbeat too. Invalid settings suspend recovery and produce a log error.
 
-```sh
-for label in local.perfwatch local.perfwatch.heartbeat local.perfwatch.uiprobe; do
-  launchctl bootout "gui/$(id -u)/$label"
-  rm -f "$HOME/Library/LaunchAgents/$label.plist"
-done
-rm -f "$HOME/Library/Application Support/perfwatch/bin/perfwatch" "$HOME/Library/Application Support/perfwatch/bin/perfwatch-uiprobe"
-```
+Use exact names in these arrays. A protected child protects the entire development server tree. A protected container protects its Compose group.
 
-## Recovery is off by default
+- `PROTECTED_PROCESSES` accepts executable names such as `node` or `fseventsd`.
+- `PROTECTED_CONTAINERS` accepts Docker container names.
+- `PROTECTED_PROJECTS` accepts Compose project names.
 
-Review the thresholds at the top of `perfwatch` before enabling any action. To opt in, add the relevant string to the generated sampler plist before installation. For example, to enable event service recovery only, run these commands after building.
+For example, to protect a Compose project called `example`, run the following once.
 
 ```sh
-plutil -insert EnvironmentVariables -dictionary build-output/local.perfwatch.plist
-plutil -insert EnvironmentVariables.PERFWATCH_RESTART_EVENTS -string 1 build-output/local.perfwatch.plist
+plutil -insert PROTECTED_PROJECTS.0 -string example "$HOME/Library/Application Support/perfwatch/config.plist"
 ```
 
-- `PERFWATCH_RESTART_EVENTS` asks sudo to run `/usr/bin/killall fseventsd` without prompting after high memory use or sustained CPU. This can trigger rescans. If the command lacks permission, Perfwatch sends an alert. The build never changes sudo policy.
-- `PERFWATCH_STOP_DEV` sends TERM to matching development servers and their children after a day under PID 1. It skips listed launch agents. A detached server may still be serving requests.
-- `PERFWATCH_STOP_DOCKER` stops crash loops and groups with a day of low sampled CPU on Docker Desktop's desktop-linux context. Check that the context points to your local engine first. Quiet databases can still be in use. Set `PERFWATCH_DOCKER_BIN` if Docker is outside the default path.
+## Automatic recovery
+
+Fresh installs only monitor. To opt in, set the corresponding string to `1` in the sampler launch agent's `EnvironmentVariables` dictionary and run `./manage upgrade`. The default agent is `~/Library/LaunchAgents/local.perfwatch.plist`. Upgrades preserve existing agent labels and recovery choices. The default cooldown is one hour per target, including failed attempts.
+
+- `PERFWATCH_RESTART_EVENTS` asks sudo to run `/usr/bin/killall fseventsd` without prompting after high memory use or sustained CPU. This can trigger rescans. Perfwatch never changes sudo policy.
+- `PERFWATCH_STOP_DEV` checks development servers older than a day with parent PID 1. A candidate needs an hour of quiet samples across the process tree. Active connections, changing disk counters, CPU activity and listed launch jobs block cleanup.
+- `PERFWATCH_STOP_DOCKER` stops repeated crash loops or groups quiet for 24 hours on a local Docker Desktop engine. Idle checks use CPU and changes in Docker's displayed network and block I/O totals. Docker rounds these values and sampling can miss brief activity. Protect any service that must stay available. Set `PERFWATCH_DOCKER_BIN` in the agent if Docker is outside the default path.
 
 ## Privacy and release
 
-The monitor writes to `~/Library/Logs/perfwatch.log` and keeps one rotated copy. Counters live under `~/Library/Application Support/perfwatch`. Logs can include process, project directory and container names. Notifications may show process or container names. The local baseline stores process IDs, start times and resource counters. Generated agents contain absolute paths. Keep all of these private. Use synthetic examples in bug reports.
+The monitor writes to `~/Library/Logs/perfwatch.log`. Counters live under `~/Library/Application Support/perfwatch`. Logs can include process, project directory and container names. Notifications may show process or container names. The local baseline stores process IDs, start times and resource counters. Generated agents contain absolute paths. Keep all of these private. Use synthetic examples in bug reports.
 
 This project has no open-source licence yet. Choose a licence and review the full Git history for private data before publishing.

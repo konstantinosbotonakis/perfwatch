@@ -1,0 +1,147 @@
+#!/bin/zsh -f
+# Build and manage the current user installation.
+exec /usr/bin/python3 - "${0:A:h}" "$@" <<'PY'
+import os, sys, plistlib, subprocess, shutil
+from pathlib import Path
+
+os.umask(0o077)
+root = Path(sys.argv.pop(1))
+home = Path.home()
+state = home / 'Library/Application Support/perfwatch'
+bin_dir = state / 'bin'
+agents = home / 'Library/LaunchAgents'
+out = root / 'build-output'
+domain = 'gui/' + str(os.getuid())
+types = ('', '.uiprobe', '.heartbeat', '.menu')
+binaries = ('perfwatch', 'perfwatch-uiprobe', 'perfwatch-menu', 'Recovery.zsh', 'config.example.plist')
+flags = ('PERFWATCH_RESTART_EVENTS', 'PERFWATCH_STOP_DEV', 'PERFWATCH_STOP_DOCKER', 'PERFWATCH_DOCKER_BIN')
+
+def call(*args, check=True):
+    return subprocess.run(['launchctl', *args], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=check).returncode == 0
+
+def load(path):
+    with path.open('rb') as f: return plistlib.load(f)
+
+def match(p):
+    label = p.get('Label', '')
+    args = p.get('ProgramArguments', [])
+    if not isinstance(label, str) or not isinstance(args, list): return None
+    for suffix in ('.heartbeat', '.uiprobe', '.menu', ''):
+        if not label.endswith('.perfwatch' + suffix): continue
+        expected = {'': 'perfwatch', '.heartbeat': 'perfwatch', '.uiprobe': 'perfwatch-uiprobe', '.menu': 'perfwatch-menu'}[suffix]
+        allowed = (bin_dir / expected, home / '.local/bin' / expected)
+        if any(isinstance(a, str) and Path(a) in allowed for a in args): return suffix
+    return None
+
+def main():
+    if len(sys.argv) != 2 or sys.argv[1] not in ('install', 'upgrade', 'uninstall'):
+        raise ValueError('Usage: ./manage install|upgrade|uninstall')
+    action = sys.argv[1]
+    found = {}
+    if agents.exists():
+        for path in agents.glob('*.perfwatch*.plist'):
+            try: p = load(path)
+            except (OSError, plistlib.InvalidFileException, ValueError): continue
+            if not isinstance(p, dict): continue
+            suffix = match(p)
+            if suffix is not None:
+                if suffix in found: raise ValueError('Multiple matching agents; resolve them before continuing')
+                found[suffix] = (path, p)
+    if action != 'uninstall':
+        subprocess.run([str(root / 'build')], cwd=root, check=True)
+        templates = {}
+        for suffix in types:
+            p = load(out / ('local.perfwatch' + suffix + '.plist'))
+            if not isinstance(p, dict) or match(p) != suffix:
+                raise ValueError('Invalid build agent: ' + suffix)
+            expected = {'': 'perfwatch', '.heartbeat': 'perfwatch', '.uiprobe': 'perfwatch-uiprobe', '.menu': 'perfwatch-menu'}[suffix]
+            if str(bin_dir / expected) not in p['ProgramArguments']:
+                raise ValueError('Build agent does not target installed binary: ' + suffix)
+            if suffix == '.menu' and (len(p['ProgramArguments']) < 2 or p['ProgramArguments'][-1] != 'local.perfwatch'):
+                raise ValueError('Build menu is missing its sampler label')
+            templates[suffix] = p
+        for name in binaries:
+            if not (out / 'bin' / name).is_file(): raise ValueError('Missing build binary: ' + name)
+        if not (state / 'config.plist').exists(): load(out / 'bin/config.example.plist')
+    dests = {}
+    for suffix in types:
+        dest = found[suffix][0] if suffix in found else agents / ('local.perfwatch' + suffix + '.plist')
+        if dest.exists() and suffix not in found: raise ValueError('Refusing to replace unrelated agent: ' + dest.name)
+        dests[suffix] = dest
+    owns_bin = any(str(bin_dir / 'perfwatch') in p.get('ProgramArguments', []) for _, p in found.values())
+    if action != 'uninstall':
+        for name in binaries:
+            p = bin_dir / name
+            if (p.exists() or p.is_symlink()) and not owns_bin: raise ValueError('Refusing to replace unowned binary: ' + name)
+    loaded = {s: call('print', domain + '/' + p['Label'], check=False) for s, (_, p) in found.items()}
+    # Save exact bytes and modes for every path we may change before stopping jobs.
+    paths = [v[0] for v in found.values()]
+    if action != 'uninstall': paths += list(dests.values()) + [bin_dir / n for n in binaries] + [state / 'config.plist']
+    else: paths += [bin_dir / n for n in binaries] if owns_bin else []
+    saved = {}
+    for p in set(paths):
+        if p.is_symlink() or (p.exists() and not p.is_file()): raise ValueError('Refusing non-regular path: ' + str(p))
+        saved[p] = (p.read_bytes(), p.stat().st_mode & 0o777) if p.exists() else None
+    stopped, started = [], []
+    try:
+        for s, (path, p) in found.items():
+            if loaded[s]:
+                call('bootout', domain + '/' + p['Label'])
+                stopped.append(s)
+        if action == 'uninstall':
+            for path, _ in found.values(): path.unlink()
+            for name in binaries:
+                p = bin_dir / name
+                if owns_bin and p.exists(): p.unlink()
+        else:
+            (home / 'Library/Logs').mkdir(parents=True, exist_ok=True)
+            agents.mkdir(parents=True, exist_ok=True)
+            bin_dir.mkdir(parents=True, exist_ok=True)
+            for name in binaries:
+                shutil.copyfile(out / 'bin' / name, bin_dir / name)
+                (bin_dir / name).chmod(0o644 if name == 'config.example.plist' else 0o755)
+            config = state / 'config.plist'
+            if not config.exists():
+                shutil.copyfile(out / 'bin/config.example.plist', config)
+                config.chmod(0o600)
+            for s in types:
+                p = templates[s]
+                if s == '.menu':
+                    p['ProgramArguments'][-1] = found[''][1]['Label'] if '' in found else templates['']['Label']
+                if s == '':
+                    env = p.get('EnvironmentVariables', {})
+                    if not isinstance(env, dict): raise ValueError('Invalid build sampler environment')
+                    for key in flags: env.pop(key, None)
+                if s in found:
+                    old = found[s][1]
+                    p['Label'] = old['Label']
+                    if s == '':
+                        env = old.get('EnvironmentVariables', {})
+                        if not isinstance(env, dict): raise ValueError('Invalid previous sampler environment')
+                        p.setdefault('EnvironmentVariables', {}).update(env)
+                        for key in ('StandardOutPath', 'StandardErrorPath', 'WorkingDirectory'):
+                            if key in old: p[key] = old[key]
+                with dests[s].open('wb') as f: plistlib.dump(p, f)
+                dests[s].chmod(0o600)
+                call('bootstrap', domain, str(dests[s]))
+                started.append(s)
+    except BaseException:
+        for s in reversed(started): call('bootout', domain + '/' + templates[s]['Label'], check=False)
+        for p, data in saved.items():
+            if data is None:
+                if p.exists(): p.unlink()
+            else:
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_bytes(data[0]); p.chmod(data[1])
+        failed = []
+        for s in stopped:
+            if not call('bootstrap', domain, str(found[s][0]), check=False): failed.append(found[s][1]['Label'])
+        if failed: print('Rollback could not restart: ' + ', '.join(failed), file=sys.stderr)
+        raise
+    print(action + ' complete; configuration and reports retained')
+
+try: main()
+except (OSError, ValueError, plistlib.InvalidFileException, subprocess.CalledProcessError) as e:
+    print('manage: ' + str(e), file=sys.stderr)
+    sys.exit(1)
+PY

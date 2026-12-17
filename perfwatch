@@ -4,30 +4,38 @@ umask 077
 STATE_DIR="$HOME/Library/Application Support/perfwatch"
 LOG_FILE="$HOME/Library/Logs/perfwatch.log"
 RUN_INTERVAL_MIN=5      # regular samples only, never count extra observations
-CPU_THRESHOLD=80        # percent of one core
-CPU_STRIKES=3           # consecutive runs above the threshold before alerting
-FSEVENTSD_MAX_MB=2048
-FSEVENTSD_CPU_STRIKES=6 # restart fseventsd after about 30 minutes above CPU_THRESHOLD
 # Dev server commands: wrangler dev, astro dev, vite, next dev, bun run ... dev.
 DEV_SERVER_PATTERN='(wrangler|wrangler\.js|astro|astro\.mjs|vite|next|nuxt) dev( |$)|bun run .* dev( |$)|/\.bin/vite( |$)'
-DISK_MIN_GB=40
 DOCKER=${PERFWATCH_DOCKER_BIN:-/usr/local/bin/docker}
-DOCKER_IDLE_CPU=5        # a container below this percent of one core counts as idle
-DOCKER_IDLE_HOURS=24     # stop a compose project or container idle this long
-DOCKER_RESTART_LOOP=10   # restarts after which a restarting container is stopped
-ALERT_COOLDOWN_SEC=3600 # minimum gap between repeats of the same alert
-STALL_LOG_SEC=2         # log a stall when the 1-second heartbeat takes this long
-STALL_ALERT_SEC=5       # notify when a stall lasts this long
-STALL_ALERT_COOLDOWN_SEC=600
-
-mkdir -p "${LOG_FILE:h}" "$STATE_DIR/strikes" "$STATE_DIR/alerts"
-if [[ -z $1 && -f $LOG_FILE ]] && (( $(stat -f %z "$LOG_FILE") > 1048576 )); then
-  mv -f "$LOG_FILE" "$LOG_FILE.1"
-fi
+probe="${0:A:h}/perfwatch-uiprobe"
+source "${0:A:h}/Recovery.zsh" || exit 1
+zmodload zsh/system || exit 1
+mkdir -p "${LOG_FILE:h}" "$STATE_DIR"/{strikes,alerts,quiet,cooldowns} || exit 1
+lock="$STATE_DIR/log.lock"
+: >> "$lock"
 
 log() {
+  local fd
+  zsystem flock -f fd "$lock" || return 1
   print -r -- "$(date '+%F %T') $*" >> "$LOG_FILE"
+  zsystem flock -u $fd
 }
+
+typeset -A protected_process protected_container protected_project
+config=$("$probe" config "${0:A:h}/config.example.plist" "$STATE_DIR/config.plist") || {
+  log "ERROR invalid config.plist, automatic actions suspended"
+  exit 1
+}
+while IFS=$'\t' read -r key value; do
+  case $key in
+    PROTECTED_PROCESSES) protected_process[$value]=1 ;;
+    PROTECTED_CONTAINERS) protected_container[$value]=1 ;;
+    PROTECTED_PROJECTS) protected_project[$value]=1 ;;
+    *) [[ $value == <-> ]] || exit 1
+       typeset "$key=$value" ;;
+  esac
+done <<< "$config"
+export GROWTH_MB
 
 notify() {
   local key=$1
@@ -71,10 +79,15 @@ record_stall() {
 # Mac could run, which is what a freeze is.
 run_heartbeat() {
   zmodload zsh/datetime zsh/zselect
+  local next_heartbeat=0
   local last_tick=$EPOCHREALTIME now gap wake_sec
   while true; do
     zselect -t 100  # wait one second (in hundredths) without starting a process
     now=$EPOCHREALTIME
+    if (( now >= next_heartbeat )); then
+      : > "$STATE_DIR/heartbeat-alive"
+      next_heartbeat=$((now + 60))
+    fi
     gap=$(( now - last_tick ))
     if (( gap >= STALL_LOG_SEC )); then
       # The timer also fires late after the Mac wakes from sleep, which is not a freeze.
@@ -124,14 +137,18 @@ pressure=$(sysctl -n kern.memorystatus_vm_pressure_level)
 idle=$(print -r -- "$sample" | awk '/^CPU usage/ {print $(NF - 1)}')
 used=$(print -r -- "$sample" | awk '/^PhysMem/ {print $2}')
 top_three=$(print -r -- "$process_lines" | head -n 3 | awk '{name = $3; for (i = 4; i <= NF; i++) name = name " " $i; printf "%s %s%%, ", name, $2}')
-probe="${0:A:h}/perfwatch-uiprobe"
-details=$(ps -axo pid=,ppid=,rss=,pcpu=,comm= | "$probe" diagnose "$STATE_DIR/readings.json" "$mode") || {
+free_gb=$(df -g / | awk 'NR == 2 {print $4}')
+disk_mode=normal
+[[ $free_gb == <-> ]] && (( free_gb < DISK_MIN_GB )) && disk_mode=low
+details=$(ps -axo pid=,ppid=,rss=,pcpu=,comm= | "$probe" diagnose "$STATE_DIR/readings.json" "$mode" "$disk_mode") || {
   log "ERROR process diagnostics unavailable"
   details=""
 }
 for detail in ${(f)details}; do
   case $detail in
-    PROCESS\ *|GROWTH\ *)
+    THERMAL\ serious|THERMAL\ critical)
+      notify thermal "Mac thermal pressure is ${detail#* }. Performance may be limited." ;;
+    PROCESS\ *|GROWTH\ *|DISK\ *)
       read -r kind target rest <<< "$detail"
       [[ $target == <-> ]] || continue
       cwd=$(lsof -a -p "$target" -d cwd -Fn 2>/dev/null | awk '/^n/ {sub(/^n/,""); sub(/.*\//,""); print; exit}')
@@ -146,6 +163,8 @@ done
 docker_ready() {
   [[ $PERFWATCH_STOP_DOCKER == 1 && -x $DOCKER && -z $DOCKER_HOST ]] || return 1
   [[ $("$DOCKER" context show 2>/dev/null) == desktop-linux ]] || return 1
+  local endpoint=$("$DOCKER" context inspect desktop-linux --format '{{.Endpoints.docker.Host}}' 2>/dev/null)
+  [[ $endpoint == "unix://$HOME/.docker/run/docker.sock" || $endpoint == unix:///var/run/docker.sock ]] || return 1
   local info=$("$DOCKER" desktop status --format json 2>/dev/null)
   [[ $info == *'"Status": "running"'* && $info == *'"PauseType": ""'* ]]
 }
@@ -192,7 +211,7 @@ if [[ $mode == extra ]]; then
 fi
 print "$now" > "$regular_file"
 if (( pressure >= 2 || ${idle%\%} < 15 )) || [[ $details == *GROWTH* ]] ||
-   print -r -- "$process_lines" | awk '$2 + 0 >= 80 {hot=1} END {exit !hot}'; then
+   print -r -- "$process_lines" | awk -v limit=$CPU_THRESHOLD '$2 + 0 >= limit {hot=1} END {exit !hot}'; then
   print $(( now + 150 )) > "$burst_file"
 fi
 
@@ -224,7 +243,7 @@ fseventsd_pid=$(pgrep -x fseventsd)
 fseventsd_mb=$(( $(ps -o rss= -p ${fseventsd_pid:-0} 2>/dev/null || print 0) / 1024 ))
 fseventsd_busy_min=$(( $(cat "$STATE_DIR/strikes/${fseventsd_pid:-0}" 2>/dev/null || print 0) * RUN_INTERVAL_MIN ))
 if [[ $fseventsd_pid == <-> ]] && (( fseventsd_mb > FSEVENTSD_MAX_MB || fseventsd_busy_min >= FSEVENTSD_CPU_STRIKES * RUN_INTERVAL_MIN )); then
-  if [[ $PERFWATCH_RESTART_EVENTS == 1 ]] && sudo -n /usr/bin/killall fseventsd 2>/dev/null; then
+  if [[ $PERFWATCH_RESTART_EVENTS == 1 && -z ${protected_process[fseventsd]} ]] && reserve_action events && sudo -n /usr/bin/killall fseventsd 2>/dev/null; then
     track events "$fseventsd_pid"
     notify fseventsd-restart "Requested restart of fseventsd. It used ${fseventsd_mb} MB and was busy for ${fseventsd_busy_min} minutes" 0
   else
@@ -232,72 +251,8 @@ if [[ $fseventsd_pid == <-> ]] && (( fseventsd_mb > FSEVENTSD_MAX_MB || fsevents
   fi
 fi
 
-# Dev servers whose terminal or agent session ended keep running under launchd
-# (parent PID 1). Stop those older than a day (etime has a "-" after one day),
-# with their child processes. Real launchd jobs, such as lerd workers, also have
-# parent 1 but are listed by launchctl, so they are skipped.
-if [[ $PERFWATCH_STOP_DEV == 1 ]]; then
-  jobs=$(launchctl list) || exit 1
-  launchd_jobs=" $(print -r -- "$jobs" | awk 'NR > 1 && $1 != "-" {print $1}' | tr '\n' ' ') "
-  stopped_servers=()
-  ps -U "$(id -un)" -o pid=,ppid=,etime=,command= | awk '$2 == 1 && $3 ~ /-/' | grep -E "$DEV_SERVER_PATTERN" |
-    while read -r pid parent elapsed command; do
-      [[ $launchd_jobs == *" $pid "* ]] && continue
-      kill -TERM $pid $(descendants $pid) 2>/dev/null || continue
-      track server "$pid"
-      log "TERM orphaned dev server PID $pid after $elapsed"
-      stopped_servers+=("$pid")
-    done
-  if (( ${#stopped_servers} )); then
-    notify dev-servers "Stopped ${#stopped_servers} dev servers left running for over a day" 0
-  fi
-
-fi
-
-# A Docker engine query can wake a sleeping VM.
-if docker_ready; then
-  for name in $("$DOCKER" ps --filter status=restarting --format '{{.Names}}'); do
-    (( $("$DOCKER" inspect --format '{{.RestartCount}}' $name) >= DOCKER_RESTART_LOOP )) || continue
-    "$DOCKER" stop $name >/dev/null || continue
-    track docker "$name"
-    notify "docker-loop-$name" "Stopped Docker container $name, which kept crashing and restarting" 0
-  done
-
-  # A group is a compose project, or a single container outside one.
-  typeset -A group_of group_members group_busy
-  typeset -A sampled
-  while IFS=$'\t' read -r name project; do
-    [[ -z $project || $project =~ '^[a-z0-9][a-z0-9_.-]*$' ]] || continue
-    group_of[$name]=${project:-$name}
-    group_members[${project:-$name}]+="$name "
-  done < <("$DOCKER" ps --format '{{.Names}}\t{{.Label "com.docker.compose.project"}}')
-  while IFS=$'\t' read -r name cpu; do
-    [[ -n ${group_of[$name]} && $cpu =~ '^[0-9]+([.][0-9]+)?%$' ]] || continue
-    sampled[$name]=1
-    (( ${cpu%\%} >= DOCKER_IDLE_CPU )) && group_busy[${group_of[$name]}]=1
-  done < <("$DOCKER" stats --no-stream --format '{{.Name}}\t{{.CPUPerc}}')
-
-  for name in ${(k)group_of}; do
-    [[ -n ${sampled[$name]} ]] || group_busy[${group_of[$name]}]=1
-  done
-  mkdir -p "$STATE_DIR/docker-idle"
-  for idle_file in "$STATE_DIR"/docker-idle/*(N); do
-    [[ -n ${group_members[${idle_file:t}]} && -z ${group_busy[${idle_file:t}]} ]] || rm -f "$idle_file"
-  done
-  for group members in ${(kv)group_members}; do
-    [[ -n ${group_busy[$group]} ]] && continue
-    idle_file="$STATE_DIR/docker-idle/$group"
-    idle_runs=$(( $(cat "$idle_file" 2>/dev/null || print 0) + 1 ))
-    print $idle_runs > "$idle_file"
-    if (( idle_runs * RUN_INTERVAL_MIN >= DOCKER_IDLE_HOURS * 60 )); then
-      "$DOCKER" stop ${=members} >/dev/null || continue
-      for member in ${=members}; do track docker "$member"; done
-      rm -f "$idle_file"
-      log "STOPPED idle Docker $group: ${members% }"
-      notify "docker-idle-$group" "Stopped Docker $group after ${DOCKER_IDLE_HOURS} idle hours. Restart with: docker start ${members% }" 0
-    fi
-  done
-fi
+if [[ $PERFWATCH_STOP_DEV == 1 ]]; then recover_servers; fi
+if docker_ready; then recover_docker || log "ERROR incomplete Docker sample"; fi
 
 # Memory pressure level from the kernel: 1 normal, 2 warning, 4 critical.
 if (( pressure >= 2 )); then
@@ -305,8 +260,7 @@ if (( pressure >= 2 )); then
   notify memory "Memory pressure is high (level $pressure). Largest: ${largest%, }"
 fi
 
-free_gb=$(df -g / | awk 'NR == 2 {print $4}')
-if (( free_gb < DISK_MIN_GB )); then
+if [[ $disk_mode == low ]]; then
   notify disk "Only ${free_gb} GB free on the startup disk"
 fi
 
@@ -333,3 +287,13 @@ stall_summary=$(awk -v cutoff="$stall_cutoff" '
 cpu_summary=$(print -r -- "$sample" | awk '/^CPU usage/ {print $(NF - 1), "idle"}')
 mem_summary=$(print -r -- "$sample" | awk '/^PhysMem/ {sub(/^PhysMem: /, ""); print}')
 log "load $(sysctl -n vm.loadavg | awk '{print $2, $3, $4}') | cpu ${cpu_summary} | mem ${mem_summary} | pressure $pressure | disk ${free_gb} GB free | stalls ${stall_summary} | top: ${top_three%, }"
+
+zsystem flock -f fd "$lock" || exit 1
+"$probe" history "$STATE_DIR" "$LOG_FILE"
+history_result=$?
+zsystem flock -u $fd
+if (( history_result )); then
+  log "ERROR daily history failed"
+  exit 1
+fi
+touch "$STATE_DIR/last-success"

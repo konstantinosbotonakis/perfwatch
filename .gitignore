@@ -7,3 +7,14 @@
 !/test
 !/Diagnostics.swift
 !/DiagnosticsTests.swift
+!/History.swift
+!/HistoryTests.swift
+!/Menu.swift
+!/manage
+!/ManageTests
+!/config.example.plist
+!/Recovery.zsh
+!/RecoveryTests
+!/.github/
+!/.github/workflows/
+!/.github/workflows/macos.yml
