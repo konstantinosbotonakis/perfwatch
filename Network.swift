@@ -1,6 +1,6 @@
 import SwiftUI
 
-struct Traffic {
+struct Traffic: Codable {
     var received: UInt64 = 0
     var sent: UInt64 = 0
 
@@ -61,6 +61,7 @@ struct Peer: Hashable {
 struct NetworkApp: Identifiable {
     let id: String
     let name: String
+    var flows = [String: (ip: String, bytes: Traffic)]()
     var peers = Set<Peer>()
     var total = Traffic()
     var speed = Traffic()
@@ -83,6 +84,10 @@ struct NetworkApp: Identifiable {
             }
             guard !key.isEmpty, fields[fields.count-4] != "lo0", let peer = Peer(title) else { continue }
             apps[key]?.peers.insert(peer)
+            if let down = UInt64(fields[fields.count-2]), let up = UInt64(fields[fields.count-1]) {
+                let ip = String(peer.address.prefix { $0 != "%" })
+                apps[key]?.flows[title] = (ip, Traffic(received: down, sent: up))
+            }
         }
         return apps
     }
@@ -94,6 +99,14 @@ struct Bandwidth {
 }
 
 final class NetworkFeed: ObservableObject {
+    var usage: UsageStore?
+    @Published var usageTime = Date()
+    @Published var section = 0 {
+        didSet { query = ""; paused = false }
+    }
+    @Published var period = UsagePeriod.today
+    @Published var query = ""
+    @Published var sort = 0
     @Published var history = [Bandwidth]()
     @Published var apps = [NetworkApp]()
     @Published var expanded = Set<String>()
@@ -124,6 +137,7 @@ final class NetworkFeed: ObservableObject {
         generation += 1
         if !show {
             paused = false
+            query = ""
             expanded.removeAll()
             names.removeAll()
             apps.removeAll()
@@ -136,23 +150,31 @@ final class NetworkFeed: ObservableObject {
     }
 
     func tick() {
-        guard !busy, !paused else { return }
-        busy = true
+        guard !busy else { return }
         let token = generation
-        let details = visible && Date().timeIntervalSince(detailsTime ?? .distantPast) >= 4
+        let details = Date().timeIntervalSince(usageTime) >= 4 || !visible || detailsTime == nil
+        guard details || (!paused && section == 0) else { return }
+        busy = true
         DispatchQueue.global(qos: .utility).async {
             let args = ["-n","-x","-t","external","-L","1","-J","interface,state,bytes_in,bytes_out"]
             let (code, csv) = command("/usr/bin/nettop", details ? args : args + ["-P"])
             let snapshot = NetworkApp.parse(csv)
             DispatchQueue.main.async {
                 self.busy = false
-                guard self.generation == token, !self.paused else { return }
+
                 guard code == 0, csv.contains("bytes_in") else {
                     self.failure = "Network counters unavailable. Retrying…"
                     return
                 }
                 self.failure = nil
-                self.accept(snapshot, details: details, now: Date())
+                let now = Date()
+                if details {
+                    self.usage?.record(snapshot, now: now)
+                    self.usageTime = now
+                    self.detailsTime = now
+                }
+                guard self.generation == token, !self.paused else { return }
+                self.accept(snapshot, details: details, now: now)
             }
         }
     }
@@ -214,6 +236,17 @@ struct NetworkView: View {
     private let outbound = Color.purple
 
     var body: some View {
+        VStack(spacing: 12) {
+            Picker("Network view", selection: $feed.section) {
+                Text("Live").tag(0)
+                Text("By app").tag(1)
+                Text("By IP").tag(2)
+            }.labelsHidden().pickerStyle(.segmented)
+            if feed.section == 0 { live } else { UsageView(feed: feed) }
+        }
+    }
+
+    private var live: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Circle().fill(feed.paused ? Color.secondary : Color.green).frame(width: 7, height: 7)

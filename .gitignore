@@ -20,3 +20,4 @@
 !/.github/workflows/macos.yml
 !/Dashboard.swift
 !/Network.swift
+!/Usage.swift

@@ -176,6 +176,37 @@ func selfTest() {
     expect(feed.history.count == 2, "resume resets baseline")
     feed.accept(next, details: false, now: date.addingTimeInterval(4000))
     expect(feed.history.isEmpty, "sleep and history expiry")
+    let folder = root.appendingPathComponent("usage")
+    defer { try? FileManager.default.removeItem(at: root) }
+    var calendar = Calendar(identifier: .gregorian)
+    calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+    let midnight = calendar.startOfDay(for: date)
+    let store = UsageStore(folder: folder, now: midnight, calendar: calendar)
+    func traffic(_ n: Int) -> [String: NetworkApp] {
+        NetworkApp.parse("""
+        Browser.12,,,\(n),30,
+        tcp4 192.0.2.1:1234<->198.51.100.2:443,en0,Established,\(n),30,
+        Browser.13,,,20,\(n),
+        tcp4 192.0.2.1:4321<->198.51.100.2:80,en0,Established,20,\(n),
+        Editor.22,,,\(n),50,
+        udp6 2001:db8::1.1234<->2001:db8::2.443,en0,,\(n),50,
+        """)
+    }
+    store.record(traffic(5000), now: midnight.addingTimeInterval(-10))
+    store.record(traffic(5010), now: midnight.addingTimeInterval(-5))
+    store.record(traffic(5020), now: midnight)
+    store.record(traffic(5025), now: midnight.addingTimeInterval(5))
+    store.record(traffic(5030), now: midnight.addingTimeInterval(15))
+    let today = store.summary(.today, ips: false, now: date)
+    expect(today.totals["Browser"]?.received == 20 && today.totals["Browser"]?.sent == 20, "combine processes")
+    expect(store.summary(.yesterday, ips: true, now: date).totals["198.51.100.2"]?.total == 20, "midnight and multiple ports")
+    let restored = UsageStore(folder: folder, now: date, calendar: calendar)
+    restored.record(traffic(100000), now: date)
+    expect(restored.summary(.week, ips: true, now: date).totals["2001:db8::2"]?.total == 30, "restart baseline")
+    expect(restored.summary(.week, ips: false, now: date.addingTimeInterval(6*86400)).days == 1, "inclusive seven days")
+    expect(restored.summary(.month, ips: false, now: date.addingTimeInterval(29*86400)).days == 1, "inclusive month")
+    let expired = UsageStore(folder: folder, now: date.addingTimeInterval(30*86400), calendar: calendar)
+    expect(expired.failure == nil && (try? FileManager.default.contentsOfDirectory(atPath: folder.path))?.isEmpty == true, "expiry")
     print("Self-test passed")
 }
 
@@ -302,6 +333,7 @@ final class MenuController: NSObject, NSPopoverDelegate {
         data.refresh = { [weak self] in self?.refresh() }
         data.open = { [weak self] key in self?.open(key) }
         popover.delegate = self
+        data.network.usage = UsageStore(folder: state.appendingPathComponent("network-usage"))
         data.network.watch(false)
         popover.behavior = .transient
         let host = NSHostingController(rootView: Dashboard(data: data))

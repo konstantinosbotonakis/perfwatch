@@ -41,11 +41,19 @@ The refresh button reads the latest data and reruns health checks. It leaves the
 
 ## Network
 
-Open **Network** to see incoming and outgoing bytes per second. The menu keeps up to one hour of rates in memory, sampling about every five seconds in the background and every second while Network is open. Choose a one-minute, five-minute or one-hour view. Pause freezes the network view. Resume starts a new measurement interval.
+Open **Network** to see incoming and outgoing bytes per second. The menu keeps up to one hour of rates in memory, sampling about every five seconds in the background and every second while Live is open. Choose a one-minute, five-minute or one-hour view. Pause freezes the live display. Usage history continues to accumulate.
 
 Expand a process to see remote IP addresses, TCP or UDP ports and its process ID. Addresses refresh roughly every five seconds. **Lookup** asks your system DNS resolver for a reverse name. That query can reveal the address to the resolver. A name may be unavailable or belong to a shared server. It cannot establish the exact website or URL an app requested.
 
-Perfwatch reads external TCP and UDP counters from macOS `nettop`. Rates are estimates. Brief connections, unconnected UDP and processes hidden by macOS may be missing. Connections can include inbound peers. The menu clears connection details when you leave Network. It never writes network data to logs or reads packet contents.
+Perfwatch reads external TCP and UDP counters from macOS `nettop`. Rates are estimates. Brief connections, unconnected UDP and processes hidden by macOS may be missing. Connections can include inbound peers. The menu clears the live connection list and DNS results when you leave Network. It never reads packet contents.
+
+### Usage history
+
+Choose **Network → By app** or **Network → By IP**, then **Today**, **Yesterday**, **7 days** or **30 days**. The longer periods include today. Each row shows received, sent and combined bytes. Filter by name or address to see a subtotal, or sort by either direction. App totals group processes with the same name. The IP view combines all visible connections to each remote address across ports and apps.
+
+History begins with the first sample after installation. The first observation after a restart or a long gap establishes a baseline. Subsequent changes count towards the local day on which they were observed. The first day can be partial. No samples means missing coverage, not zero usage. App and IP totals may differ when macOS does not expose a connection’s address or individual counters. Use these estimates for troubleshooting, not billing.
+
+Perfwatch keeps the current day and 29 previous days in `~/Library/Application Support/perfwatch/network-usage`. Each private file holds the start time and separate daily totals for process names and IP addresses. It stores no ports, hostnames or app-to-IP mapping. Files are saved about every 15 seconds and retained on uninstall. Keep this folder private.
 
 ## Read the local log
 
