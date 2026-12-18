@@ -12,7 +12,7 @@ compile() {
   shift
   if [[ $universal == 1 ]]; then
     for arch in arm64 x86_64; do
-      xcrun swiftc -O -target "$arch-apple-macosx14.0" "$@" -o "$out/$name-$arch"
+      xcrun swiftc -O -D RELEASE_BUILD -target "$arch-apple-macosx14.0" "$@" -o "$out/$name-$arch"
     done
     xcrun lipo -create "$out/$name-arm64" "$out/$name-x86_64" -output "$out/bin/$name"
   else
@@ -25,7 +25,7 @@ if [[ ${1:-} == --universal ]]; then
   bin="@HOME@/Library/Application Support/perfwatch/bin"
   compile Perfwatch Installer.swift
 fi
-compile perfwatch-menu Menu.swift Dashboard.swift Network.swift Usage.swift Access.swift AddressInfo.swift
+compile perfwatch-menu Menu.swift Dashboard.swift Network.swift Usage.swift Access.swift AddressInfo.swift Updates.swift
 compile perfwatch-uiprobe perfwatch-uiprobe.swift Diagnostics.swift History.swift
 
 agent() {

@@ -10,11 +10,21 @@ The sampler takes a short snapshot. A process using 100% CPU occupies roughly on
 
 1. Download the **Perfwatch macOS universal ZIP** from Assets and unzip it. The source archives are for developers.
 2. Move **Perfwatch.app** to Applications, open it and choose **Install**. The coloured bars appear in the menu bar. Perfwatch starts at login for your account.
-3. To update, replace the app with a newer release and choose **Update**. Choose **Remove** to stop the login agents and remove the installed tools. Settings and history remain on your Mac.
+3. If you have version 1.0.0, replace the installer once with the latest release and choose **Update**. Choose **Remove** to stop the login agents and remove the installed tools. Settings and history remain on your Mac.
 
 These builds have an ad hoc signature. Apple has not notarised them. If macOS blocks the first launch, verify the download and its source before using **System Settings → Privacy & Security → Open Anyway**. Managed Macs may require administrator approval.
 
 To check the archive, download its matching `.sha256` file into the same folder. In Terminal, open that folder and run `shasum -a 256 -c Perfwatch-*-macOS-universal.zip.sha256`. The checksum detects a damaged or mismatched download.
+
+## Automatic updates
+
+Release installations from 1.0.1 check GitHub daily while signed in to macOS. The menu and login agents restart automatically after a verified update. Settings, recovery choices and history stay in place. The standalone installer in Applications is separate and stays at its original version.
+
+Open the **•••** menu to see your installed version, turn **Automatic updates** on or off, or choose **Check for updates**. A manual check lets you review the available version before choosing Install. Source builds stay on the Git workflow below.
+
+Private releases require [GitHub CLI](https://cli.github.com/) signed in to github.com with read access to this repository’s contents and Actions runs. Run `gh auth login` if needed. Perfwatch uses the CLI’s existing sign-in and stores no token. Without access, the installed version keeps running.
+
+The updater trusts this GitHub repository and its release workflow. It checks for a stable, newer version published by GitHub Actions, a successful main workflow on the same commit, matching GitHub asset digests and ZIP checksum, bundle identity, version and signature. It runs the packaged self-tests before installation. If installation or launch-agent registration fails, the installer attempts to restore the previous files and jobs. These checks do not provide Apple notarisation.
 
 ## Install from source
 
@@ -131,7 +141,7 @@ Fresh installs only monitor. To opt in, set the corresponding string to `1` in t
 
 ## Release builds
 
-A successful push to `main` triggers the macOS tests and a universal build. GitHub Actions checks the extracted app, then publishes a ZIP and SHA-256 file with the next patch version. Manual runs on main skip previously tagged commits. Publishing a release does not update installed copies.
+A successful push to `main` triggers the macOS tests and a universal build. GitHub Actions checks the extracted app, then publishes a ZIP and SHA-256 file with the next patch version. Manual runs on main skip previously tagged commits. Release installations pick up the new version on their next automatic check.
 
 Run `./package-app 1.0.0` on a Mac with the Command Line Tools to build the same bundle in `build-output/release`. The package includes offline country data. It generates user-specific launch paths during installation.
 

@@ -82,6 +82,15 @@ private struct Installation {
                 try fm.createDirectory(at: dir, withIntermediateDirectories: true)
             }
         }
+        let versionFile = state.appendingPathComponent("release-version")
+        if remove { deletions.append(versionFile) }
+        else if let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String {
+            if let prior = try? String(contentsOf: versionFile, encoding: .utf8),
+               version.compare(prior, options: .numeric) == .orderedAscending {
+                throw Failure(message: "A newer version is installed. Use the latest installer.")
+            }
+            changes[versionFile] = Data(version.utf8)
+        }
         let targets = Array(changes.keys) + deletions
         var saved = [URL:Data]()
         for url in targets where fm.fileExists(atPath: url.path) {
@@ -145,6 +154,10 @@ private func test(_ resources: URL) throws {
         return true
     }
     try setup.change(remove: false)
+    let version = try String(contentsOf: setup.state.appendingPathComponent("release-version"), encoding: .utf8)
+    guard version == Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String else {
+        throw Failure(message: "Missing installed version")
+    }
     let file = setup.agent("local.perfwatch")
     var plist = try PropertyListSerialization.propertyList(from: Data(contentsOf: file), format: nil) as! [String:Any]
     guard plist["EnvironmentVariables"] == nil, (plist["ProgramArguments"] as! [String]).contains(setup.bin.appendingPathComponent("perfwatch").path)
@@ -168,6 +181,27 @@ umask(0o077)
 let resources = Bundle.main.resourceURL!
 if CommandLine.arguments.dropFirst().first == "--test" {
     try test(resources)
+} else if CommandLine.arguments.count == 3 && CommandLine.arguments[1] == "--apply-update" {
+    let setup = Installation(home: FileManager.default.homeDirectoryForCurrentUser, resources: resources, launch: launchctl)
+    let folder = Bundle.main.bundleURL.deletingLastPathComponent()
+    let version = CommandLine.arguments[2]
+    guard folder.deletingLastPathComponent().standardizedFileURL.path == setup.state.standardizedFileURL.path,
+          folder.lastPathComponent.hasPrefix("update-"),
+          UUID(uuidString: String(folder.lastPathComponent.dropFirst(7))) != nil,
+          Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String == version
+    else { exit(1) }
+    defer {
+        try? FileManager.default.removeItem(at: folder)
+        _ = launchctl(["remove", "local.perfwatch." + folder.lastPathComponent])
+    }
+    do {
+        let installed = try setup.labels()
+        guard installed[""] != nil, installed[".menu"] != nil else { throw Failure(message: "Missing installation") }
+        try? FileManager.default.removeItem(at: setup.state.appendingPathComponent("update-error"))
+        try setup.change(remove: false)
+    } catch {
+        try? Data("Update to \(version) failed. Check login agents and retry.".utf8).write(to: setup.state.appendingPathComponent("update-error"), options: .atomic)
+    }
 } else {
     let app = NSApplication.shared
     app.setActivationPolicy(.regular)
@@ -179,7 +213,7 @@ if CommandLine.arguments.dropFirst().first == "--test" {
         alert.messageText = "Perfwatch " + (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "")
         alert.informativeText = installed
             ? "Update the menu and login agents for this account. Settings and history are preserved. Resume paused IPs before removing Perfwatch."
-            : "Install the menu bar monitor and four login agents for this account. Recovery starts off. Traffic history stays on this Mac for 30 days. Hostname lookups use system DNS."
+            : "Install the menu bar monitor and four login agents for this account. Automatic updates are on. Recovery starts off. Traffic history stays on this Mac for 30 days. Hostname lookups use system DNS."
         alert.addButton(withTitle: installed ? "Update" : "Install")
         alert.addButton(withTitle: "Cancel")
         if installed { alert.addButton(withTitle: "Remove").hasDestructiveAction = true }

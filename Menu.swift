@@ -236,6 +236,15 @@ func selfTest() {
     expect(expired.failure == nil && (try? FileManager.default.contentsOfDirectory(atPath: folder.path))?.isEmpty == true, "expiry")
     let legacy = try? JSONDecoder().decode(UsageDay.self, from: Data(#"{"start":0,"apps":{},"ips":{}}"#.utf8))
     expect(legacy != nil && legacy?.byAddress == nil, "legacy totals")
+    let bot = Release.Actor(login: "github-actions[bot]")
+    let archive = Data("example".utf8)
+    let asset = Release.Asset(id: 1, name: "test", size: archive.count, digest: "sha256:" + Release.digest(archive), uploader: bot)
+    let release = Release(tag_name: "v1.0.10", target_commitish: String(repeating: "a", count: 40), author: bot, draft: false, prerelease: false, assets: [asset])
+    expect((try? release.newer(than: "1.0.9")) == true, "numeric version comparison")
+    expect((try? release.newer(than: "1.0.10")) == false && (try? release.newer(than: "2.0.0")) == false, "no downgrades")
+    expect(!Release.valid("1.0.1-beta") && !Release.valid("../1.2.3"), "reject invalid versions")
+    expect((try? release.verify(archive, asset: asset)) != nil, "authentic archive")
+    expect((try? release.verify(Data("changed".utf8), asset: asset)) == nil, "tampered archive")
     print("Self-test passed")
 }
 
@@ -364,6 +373,7 @@ final class MenuController: NSObject, NSPopoverDelegate {
         popover.delegate = self
         data.network.usage = UsageStore(folder: state.appendingPathComponent("network-usage"))
         data.network.watch(false)
+        data.updates.start()
         popover.behavior = .transient
         let host = NSHostingController(rootView: Dashboard(data: data))
         host.sizingOptions = []
@@ -437,6 +447,16 @@ final class MenuController: NSObject, NSPopoverDelegate {
     static func main() {
         if CommandLine.arguments.count == 2 && CommandLine.arguments[1] == "--test" {
             selfTest()
+        } else if CommandLine.arguments == [CommandLine.arguments[0], "--install-latest"] {
+            umask(0o077)
+            do {
+                let release = try Updater.latest()
+                let version = Updater.current ?? "1.0.0"
+                guard try release.newer(than: version) else { print("No newer stable release"); return }
+                let executable = try Updater.prepare(release, current: version)
+                try Updater.install(executable, version: release.version)
+                print("Submitted verified update to " + release.version)
+            } catch { fputs(error.localizedDescription + "\n", stderr); exit(1) }
         } else if CommandLine.arguments.count == 2 && !CommandLine.arguments[1].isEmpty && !CommandLine.arguments[1].hasPrefix("-") {
             umask(0o077)
             let app = NSApplication.shared

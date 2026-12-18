@@ -215,6 +215,7 @@ final class DashboardData: ObservableObject {
     var condition: Condition { Condition(timeline, now: now, thermal: thermal, problems: problems) }
     @Published var copied: Int32?
     let network = NetworkFeed()
+    let updates = UpdateSettings()
     var isOpen = false
     @Published var tab = 0 {
         didSet { if isOpen && tab != oldValue { network.watch(tab == 3) } }
@@ -405,6 +406,7 @@ struct Dashboard: View {
                 default: overview.padding(.trailing, 4)
                 }
             }.id(data.tab).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            UpdateNotice(settings: data.updates)
             if let error = data.error { Text(error).foregroundStyle(.orange).font(.caption) }
             Divider()
             HStack {
@@ -413,6 +415,8 @@ struct Dashboard: View {
                 Button("Report") { data.open("daily.txt") }
                 Button("Log") { data.open("log") }
                 Menu {
+                    UpdateMenu(settings: data.updates)
+                    Divider()
                     Button("Open history") { data.open("history") }
                     Button("Open settings file") { data.open("config.plist") }
                     Button("Open health checks") { data.open("health.txt") }
@@ -588,5 +592,42 @@ struct Dashboard: View {
             Text("Monitor checks").font(.headline)
             ForEach(data.checks, id: \.self) { Text($0).font(.callout) }
         }.frame(maxWidth: .infinity, alignment: .leading).padding(.trailing, 6)
+    }
+}
+
+private struct UpdateMenu: View {
+    @ObservedObject var settings: UpdateSettings
+
+    var body: some View {
+        if let version = settings.version {
+            Text("Perfwatch " + version)
+            Toggle("Automatic updates", isOn: $settings.automatic).disabled(settings.busy)
+            Button("Check for updates") { settings.check(install: false) }.disabled(settings.busy)
+            if let release = settings.available {
+                Button("Install " + release.version) { settings.check(install: true) }.disabled(settings.busy)
+            }
+            if !settings.message.isEmpty { Text(settings.message) }
+        } else {
+            Text("Perfwatch · Source build")
+        }
+    }
+}
+
+private struct UpdateNotice: View {
+    @ObservedObject var settings: UpdateSettings
+    var body: some View {
+        if !settings.message.isEmpty {
+            HStack {
+                Text(settings.message).font(.caption).lineLimit(2)
+                Spacer()
+                if !settings.busy {
+                    if settings.available != nil {
+                        Button("Install") { settings.check(install: true) }.controlSize(.small)
+                    }
+                    Button { settings.message = "" } label: { Image(systemName: "xmark") }
+                        .buttonStyle(.borderless).accessibilityLabel("Dismiss update status")
+                }
+            }
+        }
     }
 }
