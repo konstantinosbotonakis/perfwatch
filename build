@@ -7,8 +7,26 @@ bin="$HOME/Library/Application Support/perfwatch/bin"
 mkdir -p "$out/bin"
 install -m 755 perfwatch "$out/bin/perfwatch"
 install -m 600 Recovery.zsh config.example.plist "$out/bin/"
-xcrun swiftc -O Menu.swift Dashboard.swift Network.swift Usage.swift Access.swift AddressInfo.swift -o "$out/bin/perfwatch-menu"
-xcrun swiftc -O perfwatch-uiprobe.swift Diagnostics.swift History.swift -o "$out/bin/perfwatch-uiprobe"
+compile() {
+  local name=$1 arch
+  shift
+  if [[ $universal == 1 ]]; then
+    for arch in arm64 x86_64; do
+      xcrun swiftc -O -target "$arch-apple-macosx14.0" "$@" -o "$out/$name-$arch"
+    done
+    xcrun lipo -create "$out/$name-arm64" "$out/$name-x86_64" -output "$out/bin/$name"
+  else
+    xcrun swiftc -O "$@" -o "$out/bin/$name"
+  fi
+}
+universal=0
+if [[ ${1:-} == --universal ]]; then
+  universal=1
+  bin="@HOME@/Library/Application Support/perfwatch/bin"
+  compile Perfwatch Installer.swift
+fi
+compile perfwatch-menu Menu.swift Dashboard.swift Network.swift Usage.swift Access.swift AddressInfo.swift
+compile perfwatch-uiprobe perfwatch-uiprobe.swift Diagnostics.swift History.swift
 
 agent() {
   local label=$1 file="$out/$1.plist"
@@ -22,7 +40,9 @@ agent() {
     index=$((index + 1))
   done
   plutil -insert RunAtLoad -bool true "$file"
-  plutil -insert StandardErrorPath -string "$HOME/Library/Logs/perfwatch.err.log" "$file"
+  local home="$HOME"
+  if (( universal )); then home="@HOME@"; fi
+  plutil -insert StandardErrorPath -string "$home/Library/Logs/perfwatch.err.log" "$file"
   if [[ $label == local.perfwatch ]]; then
     plutil -insert StartInterval -integer 60 "$file"
     plutil -insert Nice -integer 10 "$file"

@@ -1,0 +1,56 @@
+#!/bin/zsh -f
+set -eu
+umask 077
+cd "${0:A:h}"
+version=${1:?Pass a version like 1.0.0}
+[[ $version == <->.<->.<-> ]] || exit 2
+mkdir -p build-output
+out=$(mktemp -d "$PWD/build-output/package.XXXXXXXX")
+trap 'rm -rf "$out"' EXIT
+app="$out/Perfwatch.app"
+resources="$app/Contents/Resources"
+mkdir -p "$resources" "$app/Contents/MacOS" "$out/AppIcon.iconset" "$out/home"
+./build --universal
+xcrun swift AppIcon.swift "$out/AppIcon.iconset"
+iconutil -c icns "$out/AppIcon.iconset" -o "$resources/AppIcon.icns"
+HOME="$out/home" ./update-countries
+cp "$out/home/Library/Application Support/perfwatch"/country-v{4,6}.bin "$resources/"
+cp build-output/local.perfwatch{,.heartbeat,.uiprobe,.menu}.plist "$resources/"
+cp build-output/bin/{perfwatch,Recovery.zsh,config.example.plist} "$resources/"
+cp build-output/bin/Perfwatch "$app/Contents/MacOS/"
+cp build-output/bin/{perfwatch-menu,perfwatch-uiprobe} "$resources/"
+/usr/bin/python3 - "$app" "$version" <<'PY'
+import sys, plistlib
+from pathlib import Path
+app, version = Path(sys.argv[1]), sys.argv[2]
+with (app/'Contents/Info.plist').open('wb') as file:
+    plistlib.dump(dict(CFBundleExecutable="Perfwatch", CFBundleName="Perfwatch",
+        CFBundleIdentifier="local.perfwatch.installer", CFBundleIconFile="AppIcon",
+        CFBundlePackageType="APPL", CFBundleInfoDictionaryVersion="6.0",
+        CFBundleShortVersionString=version, CFBundleVersion=version,
+        LSMinimumSystemVersion="14.0", NSHighResolutionCapable=True), file)
+for file in (app/'Contents/Resources').glob('*.plist'):
+    with file.open('rb') as f: data = plistlib.load(f)
+    if '/Users/' in str(data) or 'EnvironmentVariables' in data:
+        raise SystemExit('Machine-specific plist in package')
+PY
+for exe in "$resources"/{perfwatch-menu,perfwatch-uiprobe} "$app/Contents/MacOS/Perfwatch"; do
+  archs=$(lipo -archs "$exe")
+  [[ $archs == "arm64 x86_64" || $archs == "x86_64 arm64" ]] || exit 1
+  codesign --force --sign - --timestamp=none "$exe"
+done
+codesign --force --sign - --timestamp=none "$app"
+codesign --verify --deep --strict --verbose=2 "$app"
+name="Perfwatch-$version-macOS-universal.zip"
+ditto -c -k --keepParent --norsrc "$app" "$out/$name"
+ditto -x -k "$out/$name" "$out/check"
+check="$out/check/Perfwatch.app"
+codesign --verify --deep --strict "$check"
+"$check/Contents/MacOS/Perfwatch" --test
+"$check/Contents/Resources/perfwatch-menu" --test
+"$check/Contents/Resources/perfwatch-uiprobe" config "$check/Contents/Resources/config.example.plist" "$out/absent" >/dev/null
+mkdir -p build-output/release
+mv "$out/$name" build-output/release/
+cd build-output/release
+shasum -a 256 "$name" > "$name.sha256"
+shasum -a 256 -c "$name.sha256"

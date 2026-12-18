@@ -7,7 +7,55 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           persist-credentials: false
       - run: ./test
+
+  release:
+    needs: test
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    concurrency: perfwatch-macos-release
+    runs-on: macos-15
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Choose the next patch version
+        id: version
+        shell: bash
+        run: |
+          set -eu
+          if git tag --points-at HEAD | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "This commit is already tagged."
+            exit 0
+          fi
+          latest=$(git tag --sort=-v:refname | awk '/^v[0-9]+\.[0-9]+\.[0-9]+$/ && !seen++ {print}')
+          version=1.0.0
+          if [[ -n "$latest" ]]; then
+            version="${latest%.*}.$((${latest##*.} + 1))"
+            version="${version#v}"
+          fi
+          echo "number=$version" >> "$GITHUB_OUTPUT"
+      - name: Build and test the universal macOS app
+        if: steps.version.outputs.number != ''
+        run: ./package-app "${{ steps.version.outputs.number }}"
+      - name: Publish tested ZIP and checksum
+        if: steps.version.outputs.number != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.number }}
+        run: |
+          set -eu
+          if [[ "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" != "$GITHUB_SHA" ]]; then
+            echo "A newer commit is on main. Skipping this release."
+            exit 0
+          fi
+          zip="build-output/release/Perfwatch-$VERSION-macOS-universal.zip"
+          gh release create "v$VERSION" "$zip" "$zip.sha256" --target "$GITHUB_SHA" \
+            --title "Perfwatch $VERSION" --generate-notes \
+            --notes "Download the universal ZIP for macOS 14 or later (Apple silicon and Intel). Extract it, move Perfwatch.app to Applications and open it to install or update the menu bar monitor. No developer tools are required. This build is ad hoc signed and not Apple-notarised. Gatekeeper may require approval in System Settings → Privacy & Security."

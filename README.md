@@ -4,7 +4,19 @@ Perfwatch samples CPU, memory pressure and free disk space every five minutes wh
 
 The sampler takes a short snapshot. A process using 100% CPU occupies roughly one core. The busiest process after a delay may have had nothing to do with it.
 
-## Install from GitHub
+## Download the macOS app
+
+[Open the latest release](../../releases/latest). The universal ZIP works on Apple silicon and Intel Macs running macOS 14 or later. No Xcode, Python or Git installation is needed.
+
+1. Download the **Perfwatch macOS universal ZIP** from Assets and unzip it. The source archives are for developers.
+2. Move **Perfwatch.app** to Applications, open it and choose **Install**. The coloured bars appear in the menu bar. Perfwatch starts at login for your account.
+3. To update, replace the app with a newer release and choose **Update**. Choose **Remove** to stop the login agents and remove the installed tools. Settings and history remain on your Mac.
+
+These builds have an ad hoc signature. Apple has not notarised them. If macOS blocks the first launch, verify the download and its source before using **System Settings → Privacy & Security → Open Anyway**. Managed Macs may require administrator approval.
+
+To check the archive, download its matching `.sha256` file into the same folder. In Terminal, open that folder and run `shasum -a 256 -c Perfwatch-*-macOS-universal.zip.sha256`. The checksum detects a damaged or mismatched download.
+
+## Install from source
 
 Use a Mac with the Xcode Command Line Tools. If needed, run `xcode-select --install` and finish the installation first. While this repository is private, your GitHub account needs read access.
 
@@ -116,6 +128,12 @@ Fresh installs only monitor. To opt in, set the corresponding string to `1` in t
 - `PERFWATCH_RESTART_EVENTS` asks sudo to run `/usr/bin/killall fseventsd` without prompting after high memory use or sustained CPU. This can trigger rescans. Perfwatch never changes sudo policy.
 - `PERFWATCH_STOP_DEV` checks development servers older than a day with parent PID 1. A candidate needs an hour of quiet samples across the process tree. Active connections, changing disk counters, CPU activity and listed launch jobs block cleanup.
 - `PERFWATCH_STOP_DOCKER` stops repeated crash loops or groups quiet for 24 hours on a local Docker Desktop engine. Idle checks use CPU and changes in Docker's displayed network and block I/O totals. Docker rounds these values and sampling can miss brief activity. Protect any service that must stay available. Set `PERFWATCH_DOCKER_BIN` in the agent if Docker is outside the default path.
+
+## Release builds
+
+A successful push to `main` triggers the macOS tests and a universal build. GitHub Actions checks the extracted app, then publishes a ZIP and SHA-256 file with the next patch version. Manual runs on main skip previously tagged commits. Publishing a release does not update installed copies.
+
+Run `./package-app 1.0.0` on a Mac with the Command Line Tools to build the same bundle in `build-output/release`. The package includes offline country data. It generates user-specific launch paths during installation.
 
 ## Privacy and release
 
