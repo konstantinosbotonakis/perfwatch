@@ -57,6 +57,8 @@ Perfwatch keeps the current day and 29 previous days in `~/Library/Application S
 
 ### Inspect or pause an address
 
+Click an executable in **By app** or choose **IP history** on a live app to see its remote addresses. Each row combines all ports for that app and IP. A zero means Perfwatch saw the connection but measured no bytes. Use **View all apps** to see which other apps used that address. Missing addresses and traffic from before attribution started appear as **Unattributed**.
+
 Click an IP in **By IP** to see which apps used it in the selected period. Earlier totals without app names appear as **Unattributed**. The copy buttons copy the numeric address or executable filename. When macOS hides the executable path, Perfwatch uses the name reported by nettop.
 
 **Pause IP** asks for confirmation and macOS administrator approval. It adds an outbound packet filter rule for one address across all apps and users. It can interrupt existing connections and unrelated services sharing that IP. Other addresses remain reachable. It requires the standard macOS packet filter anchor. Perfwatch does not edit the system configuration or change ESET.

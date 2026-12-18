@@ -138,7 +138,7 @@ final class NetworkFeed: ObservableObject {
         }
     }
 
-    @Published var selectedIP: String?
+    @Published var selectedUsage: String?
     @Published var copied: String?
 
     func copy(_ value: String) {
@@ -154,7 +154,7 @@ final class NetworkFeed: ObservableObject {
 
     @Published var usageTime = Date()
     @Published var section = 0 {
-        didSet { query = ""; paused = false; selectedIP = nil }
+        didSet { query = ""; paused = false; selectedUsage = nil }
     }
     @Published var period = UsagePeriod.today
     @Published var query = ""
@@ -190,7 +190,7 @@ final class NetworkFeed: ObservableObject {
         if !show {
             paused = false
             query = ""
-            selectedIP = nil
+            selectedUsage = nil
             expanded.removeAll()
             names.removeAll()
             apps.removeAll()
@@ -434,6 +434,10 @@ struct NetworkView: View {
                     Text(app.filename).lineLimit(1).truncationMode(.middle)
                     Spacer()
                     CopyControl(feed: feed, value: app.filename, label: "Copy filename")
+                    Button("IP history") {
+                        feed.section = 1
+                        feed.selectedUsage = app.filename
+                    }.controlSize(.small)
                 }
                 Text("PID " + (app.id.split(separator: ".").last.map(String.init) ?? "—") + " · Lookup sends a reverse DNS query. Names may differ from requested sites.")
                     .foregroundStyle(.secondary).font(.caption)
@@ -453,7 +457,7 @@ struct NetworkView: View {
                         HStack {
                             Button("View app traffic") {
                                 feed.section = 2
-                                feed.selectedIP = peer.address
+                                feed.selectedUsage = peer.address
                             }.controlSize(.small)
                             Spacer()
                             AddressControl(feed: feed, ip: peer.address)

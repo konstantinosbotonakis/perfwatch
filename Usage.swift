@@ -109,15 +109,24 @@ final class UsageStore {
                 if days[key] == nil { days[key] = UsageDay(start: now) }
             }
             let elapsed = now.timeIntervalSince(last ?? now)
-            if elapsed > 0 && elapsed <= 15 {
-                for (id, app) in snapshot {
+            let continuous = elapsed > 0 && elapsed <= 15
+            if days[key]?.byAddress == nil { days[key]?.byAddress = [:] }
+            for (id, app) in snapshot {
+                for peer in app.peers {
+                    let ip = String(peer.address.prefix { $0 != "%" })
+                    if days[key]?.byAddress?[ip]?[app.filename] == nil {
+                        days[key]?.byAddress?[ip, default: [:]][app.filename] = Traffic()
+                        if days[key]?.apps[app.filename] == nil { days[key]?.apps[app.filename] = Traffic() }
+                        if days[key]?.ips[ip] == nil { days[key]?.ips[ip] = Traffic() }
+                    }
+                }
+                if continuous {
                     let prior = previous[id]
                     var known = Traffic()
                     for (flow, counter) in app.flows {
                         let diff = counter.bytes.delta(prior?.flows[flow]?.bytes ?? Traffic())
                         guard diff.total > 0 else { continue }
                         days[key]?.ips[counter.ip, default: Traffic()].add(diff)
-                        if days[key]?.byAddress == nil { days[key]?.byAddress = [:] }
                         days[key]?.byAddress?[counter.ip, default: [:]][app.filename, default: Traffic()].add(diff)
                         known.add(diff)
                     }
@@ -141,6 +150,16 @@ final class UsageStore {
         for (key, day) in days where period.includes(age(key, now)) {
             for (name, bytes) in day.byAddress?[ip] ?? [:] {
                 totals[name, default: Traffic()].add(bytes)
+            }
+        }
+        return totals
+    }
+
+    func addresses(for app: String, period: UsagePeriod, now: Date) -> [String: Traffic] {
+        var totals = [String: Traffic]()
+        for (key, day) in days where period.includes(age(key, now)) {
+            for (ip, apps) in day.byAddress ?? [:] {
+                if let bytes = apps[app] { totals[ip, default: Traffic()].add(bytes) }
             }
         }
         return totals
@@ -178,8 +197,8 @@ struct UsageView: View {
             if let failure = feed.usage?.failure ?? feed.failure {
                 Label(failure, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
             }
-            if ips, let ip = feed.selectedIP {
-                detail(ip, total: summary.totals[ip] ?? Traffic())
+            if let selection = feed.selectedUsage {
+                detail(selection, total: summary.totals[selection] ?? Traffic())
             } else if let first = summary.first {
                 HStack {
                     metric("Received", total.received, .blue)
@@ -207,16 +226,12 @@ struct UsageView: View {
                     ForEach(rows, id: \.key) { name, bytes in
                         VStack(spacing: 6) {
                             HStack {
-                                if ips {
-                                    Button { feed.selectedIP = name } label: {
-                                        HStack(spacing: 4) {
-                                            Image(systemName: feed.blocked.contains(name) ? "pause.circle.fill" : "chevron.right")
-                                            Text(name).lineLimit(3).frame(maxWidth: .infinity, alignment: .leading)
-                                        }.contentShape(Rectangle())
-                                    }.buttonStyle(.plain).help("View traffic by app")
-                                } else {
-                                    Text(name).lineLimit(2).help(name).frame(maxWidth: .infinity, alignment: .leading)
-                                }
+                                Button { feed.selectedUsage = name } label: {
+                                    HStack(spacing: 4) {
+                                        Image(systemName: ips && feed.blocked.contains(name) ? "pause.circle.fill" : "chevron.right")
+                                        Text(name).lineLimit(3).frame(maxWidth: .infinity, alignment: .leading)
+                                    }.contentShape(Rectangle())
+                                }.buttonStyle(.plain).help(ips ? "View traffic by app" : "View traffic by IP")
                                 CopyControl(feed: feed, value: name, label: ips ? "Copy IP" : "Copy filename")
                                 cell(bytes.received, .blue)
                                 cell(bytes.sent, .purple)
@@ -245,43 +260,63 @@ struct UsageView: View {
         }.padding(.trailing, 5)
     }
 
-    private func detail(_ ip: String, total: Traffic) -> some View {
-        let apps = feed.usage?.breakdown(ip, period: feed.period, now: feed.usageTime) ?? [:]
-        let rows = apps.sorted { $0.value.total == $1.value.total ? $0.key < $1.key : $0.value.total > $1.value.total }
+    private func detail(_ selection: String, total: Traffic) -> some View {
+        let breakdown = ips
+            ? feed.usage?.breakdown(selection, period: feed.period, now: feed.usageTime)
+            : feed.usage?.addresses(for: selection, period: feed.period, now: feed.usageTime)
+        let rows = (breakdown ?? [:]).sorted {
+            let a = volume($0.value), b = volume($1.value)
+            return a == b ? $0.key < $1.key : a > b
+        }
         let known = rows.reduce(into: Traffic()) { $0.add($1.value) }
-        let paused = feed.blocked.contains(ip)
+        let paused = ips && feed.blocked.contains(selection)
         return VStack(alignment: .leading, spacing: 12) {
-            Button { feed.selectedIP = nil } label: {
-                Label("All IPs", systemImage: "chevron.left")
+            Button { feed.selectedUsage = nil } label: {
+                Label(ips ? "All IPs" : "All apps", systemImage: "chevron.left")
             }.buttonStyle(.link)
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
-                    Image(systemName: paused ? "pause.circle.fill" : "network").foregroundStyle(paused ? .orange : .blue)
-                    Text(ip).font(.headline).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-                    CopyControl(feed: feed, value: ip, label: "Copy IP")
+                    Image(systemName: paused ? "pause.circle.fill" : ips ? "network" : "app").foregroundStyle(paused ? .orange : .blue)
+                    Text(selection).font(.headline).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                    CopyControl(feed: feed, value: selection, label: ips ? "Copy IP" : "Copy filename")
                     Spacer()
-                    AddressControl(feed: feed, ip: ip)
+                    if ips { AddressControl(feed: feed, ip: selection) }
                 }
                 HStack {
                     metric("Received", total.received, .blue)
                     metric("Sent", total.sent, .purple)
                     metric("Total", total.total, .primary)
                 }
-                Text(paused ? "Paused for every app on this Mac" : "Pausing this IP affects every app on this Mac.")
+                Text(ips ? (paused ? "Paused for every app on this Mac" : "Pausing this IP affects every app on this Mac.") : "\(rows.count) remote IPs observed · Pausing an IP affects all apps.")
                     .font(.caption).foregroundStyle(.secondary)
             }.padding(10).background(paused ? Color.orange.opacity(0.14) : Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
             HStack {
-                Text("Application").frame(maxWidth: .infinity, alignment: .leading)
+                Text(ips ? "Application" : "Remote IP").frame(maxWidth: .infinity, alignment: .leading)
                 ForEach(["Received","Sent","Total"], id: \.self) { Text($0).frame(width: 72, alignment: .trailing) }
             }.font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-            ForEach(rows, id: \.key) { app, bytes in
-                HStack {
-                    Text(app).lineLimit(3).help(app).frame(maxWidth: .infinity, alignment: .leading)
-                    CopyControl(feed: feed, value: app, label: "Copy filename")
-                    cell(bytes.received, .blue)
-                    cell(bytes.sent, .purple)
-                    cell(bytes.total, .primary)
-                }.font(.callout)
+            ForEach(rows, id: \.key) { name, bytes in
+                let blocked = !ips && feed.blocked.contains(name)
+                VStack(spacing: 6) {
+                    HStack {
+                        Text(name).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        CopyControl(feed: feed, value: name, label: ips ? "Copy filename" : "Copy IP")
+                        cell(bytes.received, .blue)
+                        cell(bytes.sent, .purple)
+                        cell(bytes.total, .primary)
+                    }.font(.callout)
+                    if !ips {
+                        HStack {
+                            Button("View all apps") {
+                                feed.section = 2
+                                feed.selectedUsage = name
+                            }.buttonStyle(.link)
+                            Spacer()
+                            if blocked { Label("Paused", systemImage: "pause.circle.fill").foregroundStyle(.orange) }
+                            AddressControl(feed: feed, ip: name)
+                        }.controlSize(.small)
+                    }
+                }.padding(.vertical, 4).background(blocked ? Color.orange.opacity(0.14) : .clear, in: RoundedRectangle(cornerRadius: 7))
                 Divider()
             }
             if known.total < total.total {
@@ -292,9 +327,9 @@ struct UsageView: View {
                     cell(missing.sent, .purple)
                     cell(missing.total, .primary)
                 }.font(.callout)
-                Text("Earlier totals were recorded without app names.").font(.caption).foregroundStyle(.secondary)
+                Text(ips ? "Earlier totals were recorded without app names." : "These bytes had no recorded remote IP.").font(.caption).foregroundStyle(.secondary)
             } else if rows.isEmpty {
-                Text("No traffic recorded for this address in this period.").foregroundStyle(.secondary)
+                Text("No traffic recorded for this selection in this period.").foregroundStyle(.secondary)
             }
         }
     }

@@ -209,7 +209,19 @@ func selfTest() {
     expect(AddressRule("2001:db8::1")?.filter == "block drop out quick inet6 from any to 2001:db8::1", "IPv6 rule")
     let restored = UsageStore(folder: folder, now: date, calendar: calendar)
     expect(restored.breakdown("198.51.100.2", period: .today, now: date)["Browser"]?.total == 40, "attribution survives reload")
+    let browser = restored.addresses(for: "Browser", period: .week, now: date)
+    expect(browser.count == 1 && browser["198.51.100.2"]?.received == 30 && browser["198.51.100.2"]?.sent == 30, "reverse lookup across ports and days")
+    expect(restored.addresses(for: "Editor", period: .yesterday, now: date)["2001:db8::2"]?.total == 10, "IPv6 app history")
+    expect(restored.addresses(for: "Absent", period: .month, now: date).isEmpty, "unknown app")
     restored.record(traffic(100000), now: date)
+    let extra = NetworkApp.parse("""
+    Browser.12,,,100000,30,
+    tcp4 192.0.2.1:1234<->198.51.100.2:443,en0,Established,100000,30,
+    tcp4 192.0.2.1:8888<->203.0.113.7:443,en0,Established,0,0,
+    """)
+    restored.record(extra, now: date.addingTimeInterval(5))
+    let endpoints = restored.addresses(for: "Browser", period: .today, now: date)
+    expect(endpoints.count == 2 && endpoints["203.0.113.7"]?.total == 0 && endpoints["198.51.100.2"]?.total == 40, "multiple IPs and zero-byte peers")
     expect(restored.summary(.week, ips: true, now: date).totals["2001:db8::2"]?.total == 30, "restart baseline")
     expect(restored.summary(.week, ips: false, now: date.addingTimeInterval(6*86400)).days == 1, "inclusive seven days")
     expect(restored.summary(.month, ips: false, now: date.addingTimeInterval(29*86400)).days == 1, "inclusive month")
