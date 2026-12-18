@@ -17,7 +17,7 @@ HOME="$out/home" ./update-countries
 cp "$out/home/Library/Application Support/perfwatch"/country-v{4,6}.bin "$resources/"
 cp build-output/local.perfwatch{,.heartbeat,.uiprobe,.menu}.plist "$resources/"
 cp build-output/bin/{perfwatch,Recovery.zsh,config.example.plist} "$resources/"
-cp build-output/bin/Perfwatch "$app/Contents/MacOS/"
+cp build-output/bin/perfwatch-installer "$app/Contents/MacOS/Perfwatch"
 cp build-output/bin/{perfwatch-menu,perfwatch-uiprobe} "$resources/"
 /usr/bin/python3 - "$app" "$version" <<'PY'
 import sys, plistlib
@@ -46,6 +46,8 @@ ditto -c -k --keepParent --norsrc "$app" "$out/$name"
 ditto -x -k "$out/$name" "$out/check"
 check="$out/check/Perfwatch.app"
 codesign --verify --deep --strict "$check"
+cmp perfwatch "$check/Contents/Resources/perfwatch"
+/bin/zsh -n "$check/Contents/Resources/perfwatch"
 "$check/Contents/MacOS/Perfwatch" --test
 "$check/Contents/Resources/perfwatch-menu" --test
 "$check/Contents/Resources/perfwatch-uiprobe" config "$check/Contents/Resources/config.example.plist" "$out/absent" >/dev/null

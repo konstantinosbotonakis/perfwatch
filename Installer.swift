@@ -38,6 +38,10 @@ private struct Installation {
 
     func change(remove: Bool) throws {
         let old = try labels()
+        if !remove {
+            let sampler = try Data(contentsOf: resources.appendingPathComponent("perfwatch"))
+            guard sampler.starts(with: Data("#!/bin/zsh".utf8)) else { throw Failure(message: "Invalid sampler in package") }
+        }
         let main = old[""] ?? "local.perfwatch"
         let config = state.appendingPathComponent("config.plist")
         var changes = [URL:Data]()
@@ -154,6 +158,16 @@ private func test(_ resources: URL) throws {
         return true
     }
     try setup.change(remove: false)
+    let sampler = Process()
+    sampler.executableURL = URL(fileURLWithPath: "/bin/zsh")
+    sampler.arguments = ["-f", setup.bin.appendingPathComponent("perfwatch").path, "ui-stall", "2.5"]
+    sampler.environment = ["HOME": temp.path, "PATH": "/usr/bin:/bin:/usr/sbin:/sbin"]
+    try sampler.run()
+    sampler.waitUntilExit()
+    let log = temp.appendingPathComponent("Library/Logs/perfwatch.log")
+    guard sampler.terminationStatus == 0, try String(contentsOf: log, encoding: .utf8).contains("UI_STALL 2.5s") else {
+        throw Failure(message: "Installed sampler failed its isolated test")
+    }
     let version = try String(contentsOf: setup.state.appendingPathComponent("release-version"), encoding: .utf8)
     guard version == Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String else {
         throw Failure(message: "Missing installed version")

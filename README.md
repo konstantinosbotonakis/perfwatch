@@ -1,16 +1,40 @@
-# Perfwatch
+<p align="center">
+  <img src="docs/images/banner.png" width="100%" alt="Perfwatch — Mac health in your menu bar">
+</p>
 
-Perfwatch samples CPU, memory pressure and free disk space every five minutes while you are signed in to macOS. A heartbeat tracks scheduling delays. A Swift probe times requests to WindowServer once a second. A slow reply can explain why the screen felt stuck even when the heartbeat ran on time.
+<p align="center">
+  <strong><a href="https://github.com/konstantinosbotonakis/perfwatch/releases/latest">⬇ Download for macOS</a></strong>
+  &nbsp; · &nbsp; <a href="#install-from-source">Build from source</a>
+  &nbsp; · &nbsp; <a href="#network">Network history</a>
+  &nbsp; · &nbsp; <a href="#automatic-recovery">Recovery settings</a>
+</p>
 
-The sampler takes a short snapshot. A process using 100% CPU occupies roughly one core. The busiest process after a delay may have had nothing to do with it.
+**What was your Mac doing when it slowed down?** Perfwatch records CPU, memory pressure and screen freezes while you work. Click the coloured bars to see which processes were busy, check whether a problem is still happening and decide what to do next.
 
-## Download the macOS app
+<p align="center">
+  <a href="docs/images/overview.png"><img src="docs/images/overview.png" width="32%" alt="Overview showing a CPU spike, memory usage and the busiest processes"></a>
+  <a href="docs/images/network.png"><img src="docs/images/network.png" width="32%" alt="Live network traffic and connected apps in dark mode"></a>
+  <a href="docs/images/issues.png"><img src="docs/images/issues.png" width="32%" alt="Issues showing a memory increase, a screen freeze and suggested action"></a>
+</p>
 
-[Open the latest release](../../releases/latest). The universal ZIP works on Apple silicon and Intel Macs running macOS 14 or later. No Xcode, Python or Git installation is needed.
+<p align="center"><sub>Overview · Live network · Issues — click a screenshot to enlarge. All readings are examples.</sub></p>
+
+| When you notice… | Open… |
+| --- | --- |
+| 📈 The fans spin up | **Overview** to inspect the CPU graph and see which apps were busy at that moment. |
+| 🟡 The menu icon changes colour | **Issues** for an explanation and a fresh memory check. |
+| 🌐 A large upload | **Network** to compare traffic by app or remote IP over up to 30 days. |
+| 🕓 A freeze earlier in the day | **Today** for peak usage, stalls and recovery results. |
+
+Monitoring starts at login. History stays on your Mac. Automatic recovery is off by default. [Network lookups](#network) and [update checks](#automatic-updates) can contact external services.
+
+## <img src="docs/images/icon.png" width="32" alt=""> Download the macOS app
+
+[Open the latest release](https://github.com/konstantinosbotonakis/perfwatch/releases/latest). The universal ZIP works on Apple silicon and Intel Macs running macOS 14 or later. No Xcode, Python or Git installation is needed.
 
 1. Download the **Perfwatch macOS universal ZIP** from Assets and unzip it. The source archives are for developers.
 2. Move **Perfwatch.app** to Applications, open it and choose **Install**. The coloured bars appear in the menu bar. Perfwatch starts at login for your account.
-3. If you have version 1.0.0, replace the installer once with the latest release and choose **Update**. Choose **Remove** to stop the login agents and remove the installed tools. Settings and history remain on your Mac.
+3. If you have version 1.0.0 or 1.0.1, replace the installer once with version 1.0.2 or later and choose **Update**. Choose **Remove** to stop the login agents and remove the installed tools. Settings and history remain on your Mac.
 
 These builds have an ad hoc signature. Apple has not notarised them. If macOS blocks the first launch, verify the download and its source before using **System Settings → Privacy & Security → Open Anyway**. Managed Macs may require administrator approval.
 
@@ -18,26 +42,25 @@ To check the archive, download its matching `.sha256` file into the same folder.
 
 ## Automatic updates
 
-Release installations from 1.0.1 check GitHub daily while signed in to macOS. The menu and login agents restart automatically after a verified update. Settings, recovery choices and history stay in place. The standalone installer in Applications is separate and stays at its original version.
+Release installations from 1.0.2 check GitHub daily while signed in to macOS. The menu and login agents restart automatically after a verified update. Settings, recovery choices and history stay in place. The standalone installer in Applications is separate and stays at its original version.
 
 Open the **•••** menu to see your installed version, turn **Automatic updates** on or off, or choose **Check for updates**. A manual check lets you review the available version before choosing Install. Source builds stay on the Git workflow below.
 
-Private releases require [GitHub CLI](https://cli.github.com/) signed in to github.com with read access to this repository’s contents and Actions runs. Run `gh auth login` if needed. Perfwatch uses the CLI’s existing sign-in and stores no token. Without access, the installed version keeps running.
+The updater reads public releases directly from GitHub. You do not need a GitHub account, token or command-line client. If GitHub is unavailable, Perfwatch keeps running.
 
 The updater trusts this GitHub repository and its release workflow. It checks for a stable, newer version published by GitHub Actions, a successful main workflow on the same commit, matching GitHub asset digests and ZIP checksum, bundle identity, version and signature. It runs the packaged self-tests before installation. If installation or launch-agent registration fails, the installer attempts to restore the previous files and jobs. These checks do not provide Apple notarisation.
 
 ## Install from source
 
-Use a Mac with the Xcode Command Line Tools. If needed, run `xcode-select --install` and finish the installation first. While this repository is private, your GitHub account needs read access.
-
-1. On GitHub, choose **Code** and copy the HTTPS or SSH clone URL. Use the method you already use to sign in to GitHub.
-2. In Terminal, run these commands. The first reads the URL you just copied.
+Use a Mac with the Xcode Command Line Tools. If needed, run `xcode-select --install` and finish the installation first.
 
 ```sh
-git clone -- "$(pbpaste)" perfwatch && cd perfwatch && ./manage install
+git clone https://github.com/konstantinosbotonakis/perfwatch.git
+cd perfwatch
+./manage install
 ```
 
-3. Click the coloured bars in the menu bar. Allow one full sample for the first report. Fresh installations monitor only. You can review the [optional recovery settings](#automatic-recovery) before turning them on.
+Click the coloured bars in the menu bar. Allow one full sample for the first report. Fresh installations monitor only. You can review the [optional recovery settings](#automatic-recovery) before turning them on.
 
 To update an existing clean checkout, open its folder in Terminal and run `git pull --ff-only && ./manage upgrade`. The upgrade keeps your settings. Run `./manage uninstall` from the same folder to remove the agents and installed tools.
 
@@ -149,4 +172,4 @@ Run `./package-app 1.0.0` on a Mac with the Command Line Tools to build the same
 
 The monitor writes to `~/Library/Logs/perfwatch.log`. Counters live under `~/Library/Application Support/perfwatch`. Logs can include process, project directory and container names. Notifications may show process or container names. The local baseline stores process IDs, start times and resource counters. Generated agents contain absolute paths. Keep all of these private. Use synthetic examples in bug reports.
 
-This project has no open-source licence yet. Choose a licence and review the full Git history for private data before publishing.
+This public repository does not yet have an open-source licence.

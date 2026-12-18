@@ -61,19 +61,13 @@ enum Updater {
         return value
     }
 
-    // GitHub CLI reads its own credentials. No token is read or stored by Perfwatch.
     static func api(_ path: String, binary: Bool = false) throws -> Data {
         let endpoint = "repositories/1500787145/" + path
         let task = Process()
         let accept = binary ? "application/octet-stream" : "application/vnd.github+json"
-        if let gh = ["/opt/homebrew/bin/gh","/usr/local/bin/gh","/usr/bin/gh"].first(where: FileManager.default.isExecutableFile) {
-            task.executableURL = URL(fileURLWithPath: gh)
-            task.arguments = ["api", "--hostname", "github.com", endpoint, "-H", "Accept: " + accept]
-            task.environment = ProcessInfo.processInfo.environment.merging(["GH_PROMPT_DISABLED":"1","GH_NO_UPDATE_NOTIFIER":"1"]) { _, new in new }
-        } else {
-            task.executableURL = URL(fileURLWithPath: "/usr/bin/curl")
-            task.arguments = ["-q","-fsSL","--max-time","60","--proto","=https","-H","Accept: " + accept,"https://api.github.com/" + endpoint]
-        }
+        task.executableURL = URL(fileURLWithPath: "/usr/bin/curl")
+        task.arguments = ["-q","-fsSL","--max-time","60","--max-filesize","100000000","--proto","=https",
+                          "-H","Accept: " + accept,"https://api.github.com/" + endpoint]
         let pipe = Pipe()
         task.standardOutput = pipe
         task.standardError = FileHandle.nullDevice
@@ -85,7 +79,7 @@ enum Updater {
         let result = pipe.fileHandleForReading.readDataToEndOfFile()
         task.waitUntilExit()
         guard task.terminationStatus == 0 else {
-            throw UpdateError("GitHub unavailable. Private releases require GitHub CLI sign-in with repository access.")
+            throw UpdateError("Could not reach GitHub. Try again later.")
         }
         return result
     }

@@ -23,7 +23,7 @@ universal=0
 if [[ ${1:-} == --universal ]]; then
   universal=1
   bin="@HOME@/Library/Application Support/perfwatch/bin"
-  compile Perfwatch Installer.swift
+  compile perfwatch-installer Installer.swift
 fi
 compile perfwatch-menu Menu.swift Dashboard.swift Network.swift Usage.swift Access.swift AddressInfo.swift Updates.swift
 compile perfwatch-uiprobe perfwatch-uiprobe.swift Diagnostics.swift History.swift

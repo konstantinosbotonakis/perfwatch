@@ -28,3 +28,6 @@
 !/package-app
 !/AppIcon.swift
 !/Updates.swift
+!/docs/
+!/docs/images/
+!/docs/images/*.png
