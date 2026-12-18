@@ -214,7 +214,11 @@ final class DashboardData: ObservableObject {
     }
     var condition: Condition { Condition(timeline, now: now, thermal: thermal, problems: problems) }
     @Published var copied: Int32?
-    @Published var tab = 0
+    let network = NetworkFeed()
+    var isOpen = false
+    @Published var tab = 0 {
+        didSet { if isOpen && tab != oldValue { network.watch(tab == 3) } }
+    }
     @Published var hours = 1
     @Published var cursor: CGFloat?
     @Published var timeline = Timeline(log: "", now: Date())
@@ -390,12 +394,14 @@ struct Dashboard: View {
             Picker("View", selection: $data.tab) {
                 Text("Overview").tag(0)
                 Text(issueCount == 0 ? "Issues" : "Issues (\(issueCount))").tag(1)
+                Text("Network").tag(3)
                 Text("Today").tag(2)
             }.labelsHidden().pickerStyle(.segmented)
             ScrollView {
                 switch data.tab {
                 case 1: issues
                 case 2: report
+                case 3: NetworkView(feed: data.network)
                 default: overview.padding(.trailing, 4)
                 }
             }.id(data.tab).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)

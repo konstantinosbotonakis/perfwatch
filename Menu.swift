@@ -150,6 +150,32 @@ func selfTest() {
     expect(meter.bars.count == 5 && meter.bars.allSatisfy { $0.animation(forKey: "pulse") != nil }, "animated bars")
     meter.display(.caution, animate: false)
     expect(meter.bars.allSatisfy { $0.animation(forKey: "pulse") == nil }, "reduce motion")
+    let connections = NetworkApp.parse("""
+    ,interface,state,bytes_in,bytes_out,
+    Example, Inc.123,,,2000,800,
+    tcp4 192.0.2.1:5678<->198.51.100.10:443,en0,Established,1800,700,
+    tcp4 127.0.0.1:5678<->127.0.0.1:80,lo0,Established,200,100,
+    udp6 *.*<->*.*,,,,,
+    Example.456,,,100,200,
+    udp6 2001:db8::2.5555<->2001:db8::1.443,en0,,100,200,
+    bad.123,,,invalid,0,
+    """)
+    expect(connections.count == 2 && connections["Example, Inc.123"]?.peers.count == 1, "app grouping")
+    expect(connections["Example.456"]?.peers.first?.address == "2001:db8::1", "IPv6 and UDP")
+    let feed = NetworkFeed()
+    feed.accept(connections, details: true, now: date)
+    expect(feed.history.isEmpty && feed.apps.isEmpty, "private background baseline")
+    let next = NetworkApp.parse("Example, Inc.123,,,4000,1400,")
+    feed.accept(next, details: false, now: date.addingTimeInterval(2))
+    expect(feed.history.last?.speed.received == 1000 && feed.history.last?.speed.sent == 300, "network rate")
+    feed.accept(connections, details: false, now: date.addingTimeInterval(3))
+    expect(feed.history.last?.speed.received == 0, "counter reset")
+    feed.paused = true
+    feed.paused = false
+    feed.accept(next, details: false, now: date.addingTimeInterval(4))
+    expect(feed.history.count == 2, "resume resets baseline")
+    feed.accept(next, details: false, now: date.addingTimeInterval(4000))
+    expect(feed.history.isEmpty, "sleep and history expiry")
     print("Self-test passed")
 }
 
@@ -200,7 +226,17 @@ final class MeterView: NSView {
     }
 }
 
-final class MenuController: NSObject {
+final class MenuController: NSObject, NSPopoverDelegate {
+    func popoverDidShow(_ notification: Notification) {
+        data.isOpen = true
+        if data.tab == 3 { data.network.watch(true) }
+    }
+
+    func popoverDidClose(_ notification: Notification) {
+        data.isOpen = false
+        if data.tab == 3 { data.network.watch(false) }
+    }
+
     let status = NSStatusBar.system.statusItem(withLength: 28)
     let state = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/perfwatch")
     let log = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/perfwatch.log")
@@ -265,6 +301,8 @@ final class MenuController: NSObject {
         status.button?.action = #selector(toggle)
         data.refresh = { [weak self] in self?.refresh() }
         data.open = { [weak self] key in self?.open(key) }
+        popover.delegate = self
+        data.network.watch(false)
         popover.behavior = .transient
         let host = NSHostingController(rootView: Dashboard(data: data))
         host.sizingOptions = []

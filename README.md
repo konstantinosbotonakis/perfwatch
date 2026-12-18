@@ -4,6 +4,21 @@ Perfwatch samples CPU, memory pressure and free disk space every five minutes wh
 
 The sampler takes a short snapshot. A process using 100% CPU occupies roughly one core. The busiest process after a delay may have had nothing to do with it.
 
+## Install from GitHub
+
+Use a Mac with the Xcode Command Line Tools. If needed, run `xcode-select --install` and finish the installation first. While this repository is private, your GitHub account needs read access.
+
+1. On GitHub, choose **Code** and copy the HTTPS or SSH clone URL. Use the method you already use to sign in to GitHub.
+2. In Terminal, run these commands. The first reads the URL you just copied.
+
+```sh
+git clone -- "$(pbpaste)" perfwatch && cd perfwatch && ./manage install
+```
+
+3. Click the coloured bars in the menu bar. Allow one full sample for the first report. Fresh installations monitor only. You can review the [optional recovery settings](#automatic-recovery) before turning them on.
+
+To update an existing clean checkout, open its folder in Terminal and run `git pull --ff-only && ./manage upgrade`. The upgrade keeps your settings. Run `./manage uninstall` from the same folder to remove the agents and installed tools.
+
 ## Open the dashboard
 
 Click the animated bars in the macOS menu bar. The header explains the colour. Reduce Motion keeps the icon still.
@@ -23,6 +38,14 @@ Use **Check now** to reread current memory for flagged processes without waiting
 **Today** shows peak usage and recovery results. Individual processes can use multiple cores and exceed 100%.
 
 The refresh button reads the latest data and reruns health checks. It leaves the sampler schedule and recovery counters alone. Open Activity Monitor, the daily report or the log from the bottom row. The ellipsis menu opens history, configuration and health checks.
+
+## Network
+
+Open **Network** to see incoming and outgoing bytes per second. The menu keeps up to one hour of rates in memory, sampling about every five seconds in the background and every second while Network is open. Choose a one-minute, five-minute or one-hour view. Pause freezes the network view. Resume starts a new measurement interval.
+
+Expand a process to see remote IP addresses, TCP or UDP ports and its process ID. Addresses refresh roughly every five seconds. **Lookup** asks your system DNS resolver for a reverse name. That query can reveal the address to the resolver. A name may be unavailable or belong to a shared server. It cannot establish the exact website or URL an app requested.
+
+Perfwatch reads external TCP and UDP counters from macOS `nettop`. Rates are estimates. Brief connections, unconnected UDP and processes hidden by macOS may be missing. Connections can include inbound peers. The menu clears connection details when you leave Network. It never writes network data to logs or reads packet contents.
 
 ## Read the local log
 
