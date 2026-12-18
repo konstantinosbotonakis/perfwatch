@@ -5,6 +5,7 @@
 <p align="center">
   <strong><a href="https://github.com/konstantinosbotonakis/perfwatch/releases/latest">⬇ Download for macOS</a></strong>
   &nbsp; · &nbsp; <a href="#install-from-source">Build from source</a>
+  &nbsp; · &nbsp; <a href="#ip-filtering">IP filtering</a>
   &nbsp; · &nbsp; <a href="#network">Network history</a>
   &nbsp; · &nbsp; <a href="#automatic-recovery">Recovery settings</a>
 </p>
@@ -24,9 +25,29 @@
 | 📈 The fans spin up | **Overview** to inspect the CPU graph and see which apps were busy at that moment. |
 | 🟡 The menu icon changes colour | **Issues** for an explanation and a fresh memory check. |
 | 🌐 A large upload | **Network** to compare traffic by app or remote IP over up to 30 days. |
+| ⏸ An unfamiliar connection | **By IP** to see which apps share the address before you pause it. |
 | 🕓 A freeze earlier in the day | **Today** for peak usage, stalls and recovery results. |
 
 Monitoring starts at login. History stays on your Mac. Automatic recovery is off by default. [Network lookups](#network) and [update checks](#automatic-updates) can contact external services.
+
+## IP filtering
+
+**Which app sent that data?** In the example below, the browser downloaded the most, but Sync Helper uploaded 41 MB. Both used the same address. Pausing it would interrupt both apps and Mail.
+
+<p align="center">
+  <a href="docs/images/ip-list.png"><img src="docs/images/ip-list.png" width="32%" alt="By IP view with country estimates, hostnames and received and sent totals"></a>
+  <a href="docs/images/ip-apps.png"><img src="docs/images/ip-apps.png" width="32%" alt="Traffic for one shared IP broken down by Browser, Sync Helper and Mail"></a>
+  <a href="docs/images/ip-paused.png"><img src="docs/images/ip-paused.png" width="32%" alt="Orange paused IP row and Resume IP button in app history"></a>
+</p>
+
+<p align="center"><sub>Find the address · Check who uses it · Resume from the orange row<br>Illustrative traffic and hostnames. The paused state is simulated.</sub></p>
+
+1. **Find an address.** Open **Network → By IP**, select a period and sort by **Sent** or **Received**. Click an IP to see its apps. To start with an app instead, select its name in **By app** or choose **IP history** in the live view.
+2. **Check the impact.** Choose **View all apps** beside an IP. A shared server can host several unrelated services. A country estimate or reverse DNS name alone cannot tell you whether an address is safe.
+3. **Pause or resume.** Choose **Pause IP**, review the address and approve the macOS administrator prompt. The orange row stays visible even after the connection disappears. Choose **Resume IP** there to remove the rule.
+
+> [!IMPORTANT]
+> A pause blocks outbound traffic to one IP for **every app and user on this Mac**. Other addresses remain reachable. Rules clear on reboot. **Pause graph** only freezes the chart. [Read how the packet filter works](#inspect-or-pause-an-address).
 
 ## <img src="docs/images/icon.png" width="32" alt=""> Download the macOS app
 
