@@ -43,7 +43,9 @@ The refresh button reads the latest data and reruns health checks. It leaves the
 
 Open **Network** to see incoming and outgoing bytes per second. The menu keeps up to one hour of rates in memory, sampling about every five seconds in the background and every second while Live is open. Choose a one-minute, five-minute or one-hour view. **Pause graph** freezes the live display. Usage history continues to accumulate.
 
-Expand a process to see remote IP addresses, TCP or UDP ports and its process ID. Addresses refresh roughly every five seconds. **Lookup** asks your system DNS resolver for a reverse name. That query can reveal the address to the resolver. A name may be unavailable or belong to a shared server. It cannot establish the exact website or URL an app requested.
+Expand a process to see remote IP addresses, TCP or UDP ports and its process ID. Addresses refresh roughly every five seconds. **Hostnames** is on by default. Visible public addresses trigger background reverse DNS lookups through your system resolver, which can see the queried addresses. Turn off **Hostnames** to stop lookups. Results stay in memory until you leave Network. A reverse name may be unavailable or belong to a shared server. It cannot establish the exact website or URL an app requested.
+
+Country estimates use a local IPv4 and IPv6 index. Installation and upgrades download the [IP Location DB geo-whois-asn-country ranges](https://github.com/sapics/ip-location-db) (CC0) via jsDelivr. The download sends no monitored addresses. If unavailable, the previous index stays in place. To refresh manually, run `./update-countries` and restart the menu. The country describes the address allocation and can differ from the server location, especially for VPNs and distributed networks.
 
 Perfwatch reads external TCP and UDP counters from macOS `nettop`. Rates are estimates. Brief connections, unconnected UDP and processes hidden by macOS may be missing. Connections can include inbound peers. The menu clears the live connection list and DNS results when you leave Network. It never reads packet contents.
 

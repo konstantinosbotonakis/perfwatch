@@ -1,0 +1,51 @@
+#!/usr/bin/python3
+"""Build a local, sorted country index from the CC0 IP Location DB ranges."""
+import os
+from pathlib import Path
+import socket
+import subprocess
+import tempfile
+
+os.umask(0o077)
+folder = Path.home() / "Library/Application Support/perfwatch"
+folder.mkdir(parents=True, exist_ok=True)
+base = "https://cdn.jsdelivr.net/npm/@ip-location-db/geo-whois-asn-country/geo-whois-asn-country-ipv"
+with tempfile.TemporaryDirectory(dir=folder) as tmp:
+    for version, family in [(4, socket.AF_INET), (6, socket.AF_INET6)]:
+        source = Path(tmp) / "ranges.csv"
+        subprocess.run(["/usr/bin/curl", "-fsSL", "--proto", "=https", "--max-time", "45",
+                        "--max-filesize", "50000000", "-o", str(source), f"{base}{version}.csv"], check=True)
+        out = Path(tmp) / f"country-v{version}.bin"
+        # A more specific range can sit inside a larger allocation.
+        # Split at each boundary and give the latest start precedence.
+        pending = []
+        width = 4 if version == 4 else 16
+        position = 0
+        with source.open(encoding="ascii") as lines, out.open("wb") as index:
+            def emit(end):
+                global position
+                if pending and end > position:
+                    index.write(position.to_bytes(width, "big") + (end-1).to_bytes(width, "big") + pending[-1][1])
+                position = end
+
+            for count, line in enumerate(lines, 1):
+                start, end, code = line.strip().split(",")
+                low = int.from_bytes(socket.inet_pton(family, start), "big")
+                high = int.from_bytes(socket.inet_pton(family, end), "big") + 1
+                if low < position or high <= low or len(code) != 2 or not code.isalpha():
+                    raise ValueError(f"Invalid IPv{version} range on row {count}")
+                while pending and pending[-1][0] <= low:
+                    emit(pending[-1][0])
+                    pending.pop()
+                emit(low)
+                while pending and pending[-1][0] <= high:
+                    pending.pop()
+                pending.append((high, code.upper().encode("ascii")))
+            while pending:
+                emit(pending[-1][0])
+                pending.pop()
+        if out.stat().st_size < 100000:
+            raise ValueError("Incomplete country data")
+        print(f"IPv{version}: {count} ranges")
+    for index in Path(tmp).glob("*.bin"):
+        index.replace(folder / index.name)

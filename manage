@@ -49,6 +49,9 @@ def main():
                 found[suffix] = (path, p)
     if action != 'uninstall':
         subprocess.run([str(root / 'build')], cwd=root, check=True)
+        updater = root / 'update-countries'
+        if updater.is_file() and subprocess.run([str(updater)]).returncode:
+            print('Country update unavailable. Keeping any existing offline data.', file=sys.stderr)
         templates = {}
         for suffix in types:
             p = load(out / ('local.perfwatch' + suffix + '.plist'))

@@ -150,6 +150,13 @@ func selfTest() {
     expect(meter.bars.count == 5 && meter.bars.allSatisfy { $0.animation(forKey: "pulse") != nil }, "animated bars")
     meter.display(.caution, animate: false)
     expect(meter.bars.allSatisfy { $0.animation(forKey: "pulse") == nil }, "reduce motion")
+    let countries = CountryIndex(v4: Data([1,0,0,0,1,0,0,255,65,85, 2,0,0,0,2,0,0,1,71,66]),
+                                 v6: Data([32,1] + Array(repeating: 0, count: 14) + [32,1] + Array(repeating: 255, count: 14) + [68,69]))
+    expect(countries.code("1.0.0.0") == "AU" && countries.code("1.0.0.255") == "AU", "country boundaries")
+    expect(countries.code("1.0.1.1") == nil && countries.code("2.0.0.1") == "GB", "missing range")
+    expect(countries.code("2001:db8::1") == "DE" && countries.code("::ffff:2.0.0.1") == "GB", "IPv6 country")
+    expect(countries.code("192.168.0.1") == "local" && countries.code("fe80::1") == "local", "private addresses")
+    expect(countries.code("invalid") == nil && CountryIndex(v4: Data([1]), v6: Data()).code("8.8.8.8") == nil, "invalid data")
     let connections = NetworkApp.parse("""
     ,interface,state,bytes_in,bytes_out,
     Example, Inc.123,,,2000,800,

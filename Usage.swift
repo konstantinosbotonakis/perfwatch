@@ -237,6 +237,7 @@ struct UsageView: View {
                                 cell(bytes.sent, .purple)
                                 cell(bytes.total, .primary)
                             }.font(.callout)
+                            if ips { AddressInfo(directory: feed.directory, address: name) }
                             GeometryReader { proxy in
                                 let scale = proxy.size.width / Double(max(1, total.total))
                                 HStack(spacing: 0) {
@@ -282,6 +283,7 @@ struct UsageView: View {
                     Spacer()
                     if ips { AddressControl(feed: feed, ip: selection) }
                 }
+                if ips { AddressInfo(directory: feed.directory, address: selection) }
                 HStack {
                     metric("Received", total.received, .blue)
                     metric("Sent", total.sent, .purple)
@@ -294,30 +296,33 @@ struct UsageView: View {
                 Text(ips ? "Application" : "Remote IP").frame(maxWidth: .infinity, alignment: .leading)
                 ForEach(["Received","Sent","Total"], id: \.self) { Text($0).frame(width: 72, alignment: .trailing) }
             }.font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-            ForEach(rows, id: \.key) { name, bytes in
-                let blocked = !ips && feed.blocked.contains(name)
-                VStack(spacing: 6) {
-                    HStack {
-                        Text(name).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        CopyControl(feed: feed, value: name, label: ips ? "Copy filename" : "Copy IP")
-                        cell(bytes.received, .blue)
-                        cell(bytes.sent, .purple)
-                        cell(bytes.total, .primary)
-                    }.font(.callout)
-                    if !ips {
+            LazyVStack(spacing: 8) {
+                ForEach(rows, id: \.key) { name, bytes in
+                    let blocked = !ips && feed.blocked.contains(name)
+                    VStack(spacing: 6) {
                         HStack {
-                            Button("View all apps") {
-                                feed.section = 2
-                                feed.selectedUsage = name
-                            }.buttonStyle(.link)
-                            Spacer()
-                            if blocked { Label("Paused", systemImage: "pause.circle.fill").foregroundStyle(.orange) }
-                            AddressControl(feed: feed, ip: name)
-                        }.controlSize(.small)
-                    }
-                }.padding(.vertical, 4).background(blocked ? Color.orange.opacity(0.14) : .clear, in: RoundedRectangle(cornerRadius: 7))
-                Divider()
+                            Text(name).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            CopyControl(feed: feed, value: name, label: ips ? "Copy filename" : "Copy IP")
+                            cell(bytes.received, .blue)
+                            cell(bytes.sent, .purple)
+                            cell(bytes.total, .primary)
+                        }.font(.callout)
+                        if !ips {
+                            AddressInfo(directory: feed.directory, address: name)
+                            HStack {
+                                Button("View all apps") {
+                                    feed.section = 2
+                                    feed.selectedUsage = name
+                                }.buttonStyle(.link)
+                                Spacer()
+                                if blocked { Label("Paused", systemImage: "pause.circle.fill").foregroundStyle(.orange) }
+                                AddressControl(feed: feed, ip: name)
+                            }.controlSize(.small)
+                        }
+                    }.padding(.vertical, 4).background(blocked ? Color.orange.opacity(0.14) : .clear, in: RoundedRectangle(cornerRadius: 7))
+                    Divider()
+                }
             }
             if known.total < total.total {
                 let missing = total.delta(known)

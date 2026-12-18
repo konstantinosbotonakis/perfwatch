@@ -45,7 +45,7 @@ struct Peer: Hashable {
         transport = kind.prefix(3).uppercased()
     }
 
-    func hostname() -> String? {
+    static func hostname(_ address: String) -> String? {
         var hints = addrinfo()
         hints.ai_flags = AI_NUMERICHOST
         var result: UnsafeMutablePointer<addrinfo>?
@@ -162,7 +162,7 @@ final class NetworkFeed: ObservableObject {
     @Published var history = [Bandwidth]()
     @Published var apps = [NetworkApp]()
     @Published var expanded = Set<String>()
-    @Published var names = [String: String]()
+    let directory = AddressDirectory()
     @Published var range = 60
     @Published var paused = false {
         didSet {
@@ -186,13 +186,14 @@ final class NetworkFeed: ObservableObject {
 
     func watch(_ show: Bool) {
         visible = show
+        directory.active = show
         generation += 1
         if !show {
             paused = false
             query = ""
             selectedUsage = nil
             expanded.removeAll()
-            names.removeAll()
+            directory.clear()
             apps.removeAll()
             detailsTime = nil
             appTime = nil
@@ -269,18 +270,6 @@ final class NetworkFeed: ObservableObject {
             return a == b ? $0.id < $1.id : a > b
         }
     }
-
-    func resolve(_ peer: Peer) {
-        guard names[peer.address] == nil else { return }
-        names[peer.address] = "Looking up…"
-        let token = generation
-        DispatchQueue.global(qos: .utility).async {
-            let host = peer.hostname() ?? "No reverse DNS name"
-            DispatchQueue.main.async {
-                if self.generation == token { self.names[peer.address] = host }
-            }
-        }
-    }
 }
 
 struct NetworkView: View {
@@ -295,6 +284,7 @@ struct NetworkView: View {
                 Text("By app").tag(1)
                 Text("By IP").tag(2)
             }.labelsHidden().pickerStyle(.segmented)
+            DNSControl(directory: feed.directory)
             if let message = feed.accessMessage {
                 Text(message).foregroundStyle(.orange).font(.callout)
             }
@@ -303,7 +293,10 @@ struct NetworkView: View {
                 ForEach(feed.blocked.sorted(), id: \.self) { ip in
                     HStack {
                         Image(systemName: "pause.circle.fill").foregroundStyle(.orange)
-                        Text(ip).font(.callout).textSelection(.enabled)
+                        VStack(alignment: .leading) {
+                            Text(ip).font(.callout).textSelection(.enabled)
+                            AddressInfo(directory: feed.directory, address: ip)
+                        }
                         Spacer()
                         CopyControl(feed: feed, value: ip, label: "Copy IP")
                         AddressControl(feed: feed, ip: ip)
@@ -439,30 +432,29 @@ struct NetworkView: View {
                         feed.selectedUsage = app.filename
                     }.controlSize(.small)
                 }
-                Text("PID " + (app.id.split(separator: ".").last.map(String.init) ?? "—") + " · Lookup sends a reverse DNS query. Names may differ from requested sites.")
+                Text("PID " + (app.id.split(separator: ".").last.map(String.init) ?? "—"))
                     .foregroundStyle(.secondary).font(.caption)
                 if app.peers.isEmpty { Text("No remote address visible in the latest snapshot.").font(.caption) }
-                ForEach(app.peers.sorted { ($0.address, $0.port, $0.transport) < ($1.address, $1.port, $1.transport) }, id: \.self) { peer in
-                    VStack(alignment: .leading, spacing: 3) {
-                        HStack {
-                            Text(peer.address).font(.system(.caption, design: .monospaced)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-                            Spacer(minLength: 3)
-                            Text(peer.transport + " " + String(peer.port)).font(.caption).foregroundStyle(.secondary)
-                            CopyControl(feed: feed, value: peer.address, label: "Copy IP")
-                            if feed.names[peer.address] == nil {
-                                Button("Lookup") { feed.resolve(peer) }.controlSize(.small)
+                LazyVStack {
+                    ForEach(app.peers.sorted { ($0.address, $0.port, $0.transport) < ($1.address, $1.port, $1.transport) }, id: \.self) { peer in
+                        VStack(alignment: .leading, spacing: 3) {
+                            HStack {
+                                Text(peer.address).font(.system(.caption, design: .monospaced)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                                Spacer(minLength: 3)
+                                Text(peer.transport + " " + String(peer.port)).font(.caption).foregroundStyle(.secondary)
+                                CopyControl(feed: feed, value: peer.address, label: "Copy IP")
                             }
-                        }
-                        if let name = feed.names[peer.address] { Text(name).font(.callout).textSelection(.enabled) }
-                        HStack {
-                            Button("View app traffic") {
-                                feed.section = 2
-                                feed.selectedUsage = peer.address
-                            }.controlSize(.small)
-                            Spacer()
-                            AddressControl(feed: feed, ip: peer.address)
-                        }
-                    }.padding(7).background(feed.blocked.contains(peer.address) ? Color.orange.opacity(0.14) : Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 7))
+                            AddressInfo(directory: feed.directory, address: peer.address)
+                            HStack {
+                                Button("View app traffic") {
+                                    feed.section = 2
+                                    feed.selectedUsage = peer.address
+                                }.controlSize(.small)
+                                Spacer()
+                                AddressControl(feed: feed, ip: peer.address)
+                            }
+                        }.padding(7).background(feed.blocked.contains(peer.address) ? Color.orange.opacity(0.14) : Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 7))
+                    }
                 }
             }
         }.padding(.vertical, 8)
