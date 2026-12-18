@@ -17,6 +17,7 @@ struct UsageDay: Codable {
     let start: Date
     var apps = [String: Traffic]()
     var ips = [String: Traffic]()
+    var byAddress: [String: [String: Traffic]]?
 }
 
 extension Traffic {
@@ -116,6 +117,8 @@ final class UsageStore {
                         let diff = counter.bytes.delta(prior?.flows[flow]?.bytes ?? Traffic())
                         guard diff.total > 0 else { continue }
                         days[key]?.ips[counter.ip, default: Traffic()].add(diff)
+                        if days[key]?.byAddress == nil { days[key]?.byAddress = [:] }
+                        days[key]?.byAddress?[counter.ip, default: [:]][app.filename, default: Traffic()].add(diff)
                         known.add(diff)
                     }
                     // Process counters can fall when a socket closes. Prefer surviving
@@ -124,13 +127,23 @@ final class UsageStore {
                     let down = app.total.received >= old.received ? app.total.received - old.received : 0
                     let up = app.total.sent >= old.sent ? app.total.sent - old.sent : 0
                     let diff = Traffic(received: max(known.received, down), sent: max(known.sent, up))
-                    if diff.total > 0 { days[key]?.apps[app.name, default: Traffic()].add(diff) }
+                    if diff.total > 0 { days[key]?.apps[app.filename, default: Traffic()].add(diff) }
                 }
             }
             previous = snapshot
             last = now
             if saved == nil || now.timeIntervalSince(saved!) >= 15 { try save(now) }
         } catch { failure = "Could not save network history. Check free space and restart Perfwatch." }
+    }
+
+    func breakdown(_ ip: String, period: UsagePeriod, now: Date) -> [String: Traffic] {
+        var totals = [String: Traffic]()
+        for (key, day) in days where period.includes(age(key, now)) {
+            for (name, bytes) in day.byAddress?[ip] ?? [:] {
+                totals[name, default: Traffic()].add(bytes)
+            }
+        }
+        return totals
     }
 
     func summary(_ period: UsagePeriod, ips: Bool, now: Date) -> UsageSummary {
@@ -165,7 +178,9 @@ struct UsageView: View {
             if let failure = feed.usage?.failure ?? feed.failure {
                 Label(failure, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
             }
-            if let first = summary.first {
+            if ips, let ip = feed.selectedIP {
+                detail(ip, total: summary.totals[ip] ?? Traffic())
+            } else if let first = summary.first {
                 HStack {
                     metric("Received", total.received, .blue)
                     metric("Sent", total.sent, .purple)
@@ -192,8 +207,17 @@ struct UsageView: View {
                     ForEach(rows, id: \.key) { name, bytes in
                         VStack(spacing: 6) {
                             HStack {
-                                Text(name).lineLimit(ips ? 3 : 2).textSelection(.enabled).help(name)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                if ips {
+                                    Button { feed.selectedIP = name } label: {
+                                        HStack(spacing: 4) {
+                                            Image(systemName: feed.blocked.contains(name) ? "pause.circle.fill" : "chevron.right")
+                                            Text(name).lineLimit(3).frame(maxWidth: .infinity, alignment: .leading)
+                                        }.contentShape(Rectangle())
+                                    }.buttonStyle(.plain).help("View traffic by app")
+                                } else {
+                                    Text(name).lineLimit(2).help(name).frame(maxWidth: .infinity, alignment: .leading)
+                                }
+                                CopyControl(feed: feed, value: name, label: ips ? "Copy IP" : "Copy filename")
                                 cell(bytes.received, .blue)
                                 cell(bytes.sent, .purple)
                                 cell(bytes.total, .primary)
@@ -206,6 +230,7 @@ struct UsageView: View {
                                 }
                             }.frame(height: 4).background(.secondary.opacity(0.1)).clipShape(Capsule())
                         }.padding(.vertical, 8)
+                            .background(ips && feed.blocked.contains(name) ? Color.orange.opacity(0.14) : .clear, in: RoundedRectangle(cornerRadius: 7))
                     }
                 }
                 Text(ips ? "Only connections with a visible remote IP are included." : "Processes with the same name are combined.")
@@ -218,6 +243,60 @@ struct UsageView: View {
                 }.foregroundStyle(.secondary).frame(maxWidth: .infinity).padding(.vertical, 44)
             }
         }.padding(.trailing, 5)
+    }
+
+    private func detail(_ ip: String, total: Traffic) -> some View {
+        let apps = feed.usage?.breakdown(ip, period: feed.period, now: feed.usageTime) ?? [:]
+        let rows = apps.sorted { $0.value.total == $1.value.total ? $0.key < $1.key : $0.value.total > $1.value.total }
+        let known = rows.reduce(into: Traffic()) { $0.add($1.value) }
+        let paused = feed.blocked.contains(ip)
+        return VStack(alignment: .leading, spacing: 12) {
+            Button { feed.selectedIP = nil } label: {
+                Label("All IPs", systemImage: "chevron.left")
+            }.buttonStyle(.link)
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Image(systemName: paused ? "pause.circle.fill" : "network").foregroundStyle(paused ? .orange : .blue)
+                    Text(ip).font(.headline).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                    CopyControl(feed: feed, value: ip, label: "Copy IP")
+                    Spacer()
+                    AddressControl(feed: feed, ip: ip)
+                }
+                HStack {
+                    metric("Received", total.received, .blue)
+                    metric("Sent", total.sent, .purple)
+                    metric("Total", total.total, .primary)
+                }
+                Text(paused ? "Paused for every app on this Mac" : "Pausing this IP affects every app on this Mac.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }.padding(10).background(paused ? Color.orange.opacity(0.14) : Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
+            HStack {
+                Text("Application").frame(maxWidth: .infinity, alignment: .leading)
+                ForEach(["Received","Sent","Total"], id: \.self) { Text($0).frame(width: 72, alignment: .trailing) }
+            }.font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+            ForEach(rows, id: \.key) { app, bytes in
+                HStack {
+                    Text(app).lineLimit(3).help(app).frame(maxWidth: .infinity, alignment: .leading)
+                    CopyControl(feed: feed, value: app, label: "Copy filename")
+                    cell(bytes.received, .blue)
+                    cell(bytes.sent, .purple)
+                    cell(bytes.total, .primary)
+                }.font(.callout)
+                Divider()
+            }
+            if known.total < total.total {
+                let missing = total.delta(known)
+                HStack {
+                    Text("Unattributed").frame(maxWidth: .infinity, alignment: .leading)
+                    cell(missing.received, .blue)
+                    cell(missing.sent, .purple)
+                    cell(missing.total, .primary)
+                }.font(.callout)
+                Text("Earlier totals were recorded without app names.").font(.caption).foregroundStyle(.secondary)
+            } else if rows.isEmpty {
+                Text("No traffic recorded for this address in this period.").foregroundStyle(.secondary)
+            }
+        }
     }
 
     private func volume(_ value: Traffic) -> UInt64 {

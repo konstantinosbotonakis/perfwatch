@@ -7,7 +7,7 @@ bin="$HOME/Library/Application Support/perfwatch/bin"
 mkdir -p "$out/bin"
 install -m 755 perfwatch "$out/bin/perfwatch"
 install -m 600 Recovery.zsh config.example.plist "$out/bin/"
-xcrun swiftc -O Menu.swift Dashboard.swift Network.swift Usage.swift -o "$out/bin/perfwatch-menu"
+xcrun swiftc -O Menu.swift Dashboard.swift Network.swift Usage.swift Access.swift -o "$out/bin/perfwatch-menu"
 xcrun swiftc -O perfwatch-uiprobe.swift Diagnostics.swift History.swift -o "$out/bin/perfwatch-uiprobe"
 
 agent() {

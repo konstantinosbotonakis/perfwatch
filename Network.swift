@@ -61,6 +61,8 @@ struct Peer: Hashable {
 struct NetworkApp: Identifiable {
     let id: String
     let name: String
+    var executable: String?
+    var filename: String { executable ?? name }
     var flows = [String: (ip: String, bytes: Traffic)]()
     var peers = Set<Peer>()
     var total = Traffic()
@@ -80,6 +82,13 @@ struct NetworkApp: Identifiable {
                 key = title
                 guard let down = UInt64(fields[fields.count-2]), let up = UInt64(fields[fields.count-1]) else { key = ""; continue }
                 apps[key] = NetworkApp(id: key, name: String(title[..<dot]), total: Traffic(received: down, sent: up))
+                if let pid = Int32(title[title.index(after: dot)...]), pid > 0 {
+                    var path = [CChar](repeating: 0, count: 4096)
+                    if proc_pidpath(pid, &path, UInt32(path.count)) > 0 {
+                        let file = URL(fileURLWithPath: String(cString: path)).lastPathComponent
+                        if file.hasPrefix(String(title[..<dot])) { apps[key]?.executable = file }
+                    }
+                }
                 continue
             }
             guard !key.isEmpty, fields[fields.count-4] != "lo0", let peer = Peer(title) else { continue }
@@ -100,9 +109,52 @@ struct Bandwidth {
 
 final class NetworkFeed: ObservableObject {
     var usage: UsageStore?
+    @Published var blocked = AddressRule.paused()
+    @Published var changing: String?
+    @Published var accessMessage: String?
+
+    func change(_ rule: AddressRule, pause: Bool) {
+        guard changing == nil else { return }
+        let alert = NSAlert()
+        alert.messageText = (pause ? "Pause access to " : "Resume access to ") + rule.ip + "?"
+        alert.informativeText = pause
+            ? "This blocks outbound traffic to this IP for all apps and users on this Mac until resumed or restarted. Existing connections may drop. Other IPs remain reachable."
+            : "This removes only Perfwatch’s block for this address. Other firewall rules still apply."
+        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: pause ? "Pause IP" : "Resume IP")
+        guard alert.runModal() == .alertSecondButtonReturn else { return }
+        changing = rule.ip
+        accessMessage = nil
+        DispatchQueue.global(qos: .userInitiated).async {
+            let ok = rule.apply(pause: pause)
+            let paused = AddressRule.paused()
+            DispatchQueue.main.async {
+                self.changing = nil
+                self.blocked = paused
+                if !ok || paused.contains(rule.ip) != pause {
+                    self.accessMessage = "No confirmed change for " + rule.ip + ". Approval cancelled or packet filter unavailable."
+                }
+            }
+        }
+    }
+
+    @Published var selectedIP: String?
+    @Published var copied: String?
+
+    func copy(_ value: String) {
+        let board = NSPasteboard.general
+        board.clearContents()
+        if board.setString(value, forType: .string) {
+            copied = value
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+                if self?.copied == value { self?.copied = nil }
+            }
+        }
+    }
+
     @Published var usageTime = Date()
     @Published var section = 0 {
-        didSet { query = ""; paused = false }
+        didSet { query = ""; paused = false; selectedIP = nil }
     }
     @Published var period = UsagePeriod.today
     @Published var query = ""
@@ -138,6 +190,7 @@ final class NetworkFeed: ObservableObject {
         if !show {
             paused = false
             query = ""
+            selectedIP = nil
             expanded.removeAll()
             names.removeAll()
             apps.removeAll()
@@ -242,6 +295,21 @@ struct NetworkView: View {
                 Text("By app").tag(1)
                 Text("By IP").tag(2)
             }.labelsHidden().pickerStyle(.segmented)
+            if let message = feed.accessMessage {
+                Text(message).foregroundStyle(.orange).font(.callout)
+            }
+            if let ip = feed.changing { Text("Waiting for approval · " + ip) }
+            if !feed.blocked.isEmpty {
+                ForEach(feed.blocked.sorted(), id: \.self) { ip in
+                    HStack {
+                        Image(systemName: "pause.circle.fill").foregroundStyle(.orange)
+                        Text(ip).font(.callout).textSelection(.enabled)
+                        Spacer()
+                        CopyControl(feed: feed, value: ip, label: "Copy IP")
+                        AddressControl(feed: feed, ip: ip)
+                    }.padding(8).background(.orange.opacity(0.14), in: RoundedRectangle(cornerRadius: 8))
+                }
+            }
             if feed.section == 0 { live } else { UsageView(feed: feed) }
         }
     }
@@ -251,7 +319,7 @@ struct NetworkView: View {
             HStack {
                 Circle().fill(feed.paused ? Color.secondary : Color.green).frame(width: 7, height: 7)
                 Text(feed.paused ? "Paused" : "Live").font(.headline)
-                Button(feed.paused ? "Resume" : "Pause") { feed.paused.toggle() }.controlSize(.small)
+                Button(feed.paused ? "Resume graph" : "Pause graph") { feed.paused.toggle() }.controlSize(.small)
                 Spacer()
                 Picker("Range", selection: $feed.range) {
                     Text("1 min").tag(60)
@@ -362,6 +430,11 @@ struct NetworkView: View {
                 }.font(.callout).monospacedDigit().contentShape(Rectangle())
             }.buttonStyle(.plain)
             if open {
+                HStack {
+                    Text(app.filename).lineLimit(1).truncationMode(.middle)
+                    Spacer()
+                    CopyControl(feed: feed, value: app.filename, label: "Copy filename")
+                }
                 Text("PID " + (app.id.split(separator: ".").last.map(String.init) ?? "—") + " · Lookup sends a reverse DNS query. Names may differ from requested sites.")
                     .foregroundStyle(.secondary).font(.caption)
                 if app.peers.isEmpty { Text("No remote address visible in the latest snapshot.").font(.caption) }
@@ -371,12 +444,21 @@ struct NetworkView: View {
                             Text(peer.address).font(.system(.caption, design: .monospaced)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                             Spacer(minLength: 3)
                             Text(peer.transport + " " + String(peer.port)).font(.caption).foregroundStyle(.secondary)
+                            CopyControl(feed: feed, value: peer.address, label: "Copy IP")
                             if feed.names[peer.address] == nil {
                                 Button("Lookup") { feed.resolve(peer) }.controlSize(.small)
                             }
                         }
                         if let name = feed.names[peer.address] { Text(name).font(.callout).textSelection(.enabled) }
-                    }.padding(7).background(.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 7))
+                        HStack {
+                            Button("View app traffic") {
+                                feed.section = 2
+                                feed.selectedIP = peer.address
+                            }.controlSize(.small)
+                            Spacer()
+                            AddressControl(feed: feed, ip: peer.address)
+                        }
+                    }.padding(7).background(feed.blocked.contains(peer.address) ? Color.orange.opacity(0.14) : Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 7))
                 }
             }
         }.padding(.vertical, 8)

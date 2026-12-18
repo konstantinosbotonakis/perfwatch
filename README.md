@@ -41,7 +41,7 @@ The refresh button reads the latest data and reruns health checks. It leaves the
 
 ## Network
 
-Open **Network** to see incoming and outgoing bytes per second. The menu keeps up to one hour of rates in memory, sampling about every five seconds in the background and every second while Live is open. Choose a one-minute, five-minute or one-hour view. Pause freezes the live display. Usage history continues to accumulate.
+Open **Network** to see incoming and outgoing bytes per second. The menu keeps up to one hour of rates in memory, sampling about every five seconds in the background and every second while Live is open. Choose a one-minute, five-minute or one-hour view. **Pause graph** freezes the live display. Usage history continues to accumulate.
 
 Expand a process to see remote IP addresses, TCP or UDP ports and its process ID. Addresses refresh roughly every five seconds. **Lookup** asks your system DNS resolver for a reverse name. That query can reveal the address to the resolver. A name may be unavailable or belong to a shared server. It cannot establish the exact website or URL an app requested.
 
@@ -53,7 +53,15 @@ Choose **Network → By app** or **Network → By IP**, then **Today**, **Yester
 
 History begins with the first sample after installation. The first observation after a restart or a long gap establishes a baseline. Subsequent changes count towards the local day on which they were observed. The first day can be partial. No samples means missing coverage, not zero usage. App and IP totals may differ when macOS does not expose a connection’s address or individual counters. Use these estimates for troubleshooting, not billing.
 
-Perfwatch keeps the current day and 29 previous days in `~/Library/Application Support/perfwatch/network-usage`. Each private file holds the start time and separate daily totals for process names and IP addresses. It stores no ports, hostnames or app-to-IP mapping. Files are saved about every 15 seconds and retained on uninstall. Keep this folder private.
+Perfwatch keeps the current day and 29 previous days in `~/Library/Application Support/perfwatch/network-usage`. Each private file holds the start time, daily totals and the bytes attributed to each executable at each remote IP. It stores no ports or hostnames. Files are saved about every 15 seconds and retained on uninstall. Keep this folder private.
+
+### Inspect or pause an address
+
+Click an IP in **By IP** to see which apps used it in the selected period. Earlier totals without app names appear as **Unattributed**. The copy buttons copy the numeric address or executable filename. When macOS hides the executable path, Perfwatch uses the name reported by nettop.
+
+**Pause IP** asks for confirmation and macOS administrator approval. It adds an outbound packet filter rule for one address across all apps and users. It can interrupt existing connections and unrelated services sharing that IP. Other addresses remain reachable. It requires the standard macOS packet filter anchor. Perfwatch does not edit the system configuration or change ESET.
+
+Paused addresses appear in orange above the network view. Use **Resume IP** there before uninstalling. Rules are temporary and clear on reboot. The display reflects locally recorded rules. An external firewall reset can invalidate them.
 
 ## Read the local log
 
