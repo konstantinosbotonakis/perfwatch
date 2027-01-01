@@ -99,7 +99,17 @@ CPU and memory come from the latest sample. The bars animate between checks. Hig
 
 **Issues** counts failed checks and events from the last ten minutes. Memory growth counts once per process. The latest increase replaces earlier readings because they can share a baseline. Growth alone never triggers a red indicator.
 
-Use **Check now** to reread current memory for flagged processes without waiting for the next scheduled sample. The delta compares resident memory with the previous dashboard check. To investigate a process, copy its PID and look for that number in Activity Monitor. A process that exited or cannot be inspected is marked unavailable. The dashboard never terminates processes.
+Use **Check now** to compare a flagged process’s RAM with the previous check. Each card suggests what to do based on the change and the latest memory pressure reading. If pressure is normal and memory has settled, you can leave the process running.
+
+Open **Actions** on a live process.
+
+- **Inspect** shows the PID, executable and working directory when available. For a recognised local Docker Desktop or Podman VM, it also lists active containers, images and Compose projects. Use **Refresh** to update the list.
+- **Monitor** pins the card and plots up to 60 checks from the current menu session. Perfwatch checks every minute and when you refresh.
+- **Ignore growth alerts** silences growth notifications for this instance of the process. Its readings stay in history. Choose **Restore growth alerts** to undo this, or let the process exit.
+- **Pause** suspends one container. It keeps its RAM and requests may time out. Choose **Resume** to continue.
+- **Restart** can interrupt active work. Restart a single container from the inspection list when possible. Restarting a VM affects every workload inside it, and some may need starting again. For supported Mac apps, save your work first. Perfwatch asks the app to quit and reopens it only after it exits.
+
+Perfwatch asks for confirmation before pausing, resuming or restarting anything. Container controls require the local engine’s CLI. Background processes without a supported restart method still have **Copy PID** for use in Activity Monitor.
 
 **Today** shows peak usage and recovery results. Individual processes can use multiple cores and exceed 100%.
 

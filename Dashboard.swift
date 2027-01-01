@@ -25,8 +25,24 @@ struct Growth {
     let count: Int
     var resident: Int?
     var change: Int?
+    var identity: GrowthIdentity?
+    var engine: Engine?
+    var ignored = false
+    var measurements: [Int] = []
+
+    func advice(pressure: Int?) -> String {
+        guard resident != nil else { return "No live reading. Check whether the process has finished." }
+        guard let pressure else { return "Memory pressure is unavailable. Check Activity Monitor." }
+        if pressure >= 2 {
+            return (change ?? 0) > 0 ? "Memory is rising under pressure. Inspect active work." : "Memory pressure is high. Check the largest workloads."
+        }
+        guard let change else { return "Pressure is normal. Check again to see the trend." }
+        if change > 0 { return "Pressure is normal. Monitor if memory keeps rising." }
+        return change == 0 ? "Memory is stable. No action needed." : "Memory is falling. No action needed."
+    }
 
     var displayName: String {
+        if let engine { return engine.title }
         switch name {
         case "com.apple.Virtualization.VirtualMachine": return "Apple virtual machine"
         case "bun.exe": return "Bun runtime"
@@ -37,13 +53,22 @@ struct Growth {
     mutating func measure(previous: Growth?) {
         var info = proc_taskallinfo()
         let size = Int32(MemoryLayout.size(ofValue: info))
-        guard proc_pidinfo(pid, PROC_PIDTASKALLINFO, 0, &info, size) == size,
+        guard let live = GrowthIdentity.current(pid), proc_pidinfo(pid, PROC_PIDTASKALLINFO, 0, &info, size) == size,
               Double(info.pbsd.pbi_start_tvsec) <= date.timeIntervalSince1970 else { return }
         let current = Int(info.ptinfo.pti_resident_size / 1_048_576)
+        guard GrowthIdentity.current(pid) == live else { return }
+        identity = live
+        ignored = live.ignored(in: Updater.state)
         resident = current
-        if let previous, previous.name == name, previous.date <= date,
-           Double(info.pbsd.pbi_start_tvsec) <= previous.date.timeIntervalSince1970,
-           let before = previous.resident { change = current - before }
+        if let previous, previous.identity == live, let before = previous.resident {
+            change = current - before
+            measurements = Array(previous.measurements.suffix(59))
+            engine = previous.engine
+        }
+        measurements.append(current)
+        if engine == nil && ["com.apple.Virtualization.VirtualMachine", "Docker VM", "Podman VM"].contains(name) {
+            engine = Engine.detect(pid)
+        }
     }
 }
 
@@ -62,6 +87,7 @@ struct Timeline {
 
     mutating func measureGrowth(previous: Timeline) {
         for pid in growth.keys { growth[pid]?.measure(previous: previous.growth[pid]) }
+        recentGrowth = recentGrowth.compactMap { growth[$0.pid] }.filter { !$0.ignored && $0.resident != nil }
     }
 
     init(log: String, now: Date) {
@@ -211,6 +237,7 @@ final class DashboardData: ObservableObject {
         return "Hover over the chart to see which processes were busiest at that time."
     }
     var condition: Condition { Condition(timeline, now: now, thermal: thermal, problems: problems) }
+    @Published var monitoring = Set<GrowthIdentity>()
     @Published var copied: Int32?
     let network = NetworkFeed()
     let updates = UpdateSettings()
@@ -488,11 +515,15 @@ struct Dashboard: View {
                     Text(data.now, format: .dateTime.hour().minute().second()).monospacedDigit().foregroundStyle(.secondary)
                 }
                 Text("Increases are measured from each process’s baseline. Check now compares RAM with the last check.").font(.callout).foregroundStyle(.secondary)
-                let rows = timeline.growth.values.sorted { $0.date == $1.date ? $0.increase > $1.increase : $0.date > $1.date }
-                ForEach(rows, id: \.pid) { item in
-                    growthRow(item)
+                let rows = timeline.growth.values.sorted {
+                    let a = $0.identity.map(data.monitoring.contains) == true
+                    let b = $1.identity.map(data.monitoring.contains) == true
+                    if a != b { return a }
+                    return $0.date == $1.date ? $0.increase > $1.increase : $0.date > $1.date
                 }
-                Text("To investigate, copy the PID and find it in Activity Monitor’s Memory tab.").font(.caption).foregroundStyle(.secondary)
+                ForEach(rows, id: \.pid) { item in
+                    GrowthCard(item: item, data: data).id(item.identity ?? GrowthIdentity(pid: item.pid, start: 0))
+                }
             }
             Divider()
             Text(timeline.growth.isEmpty ? "Events today" : "Other events today").font(.headline)
@@ -510,36 +541,6 @@ struct Dashboard: View {
                 Divider()
             }
         }.frame(maxWidth: .infinity, alignment: .leading).padding(.trailing, 6)
-    }
-
-    private func growthRow(_ item: Growth) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Text(item.displayName).fontWeight(.semibold).lineLimit(1).truncationMode(.middle)
-                Spacer()
-                Text("+\(item.increase) MiB").monospacedDigit().fontWeight(.semibold)
-                Text(item.date, format: .dateTime.hour().minute()).font(.caption).foregroundStyle(.secondary)
-            }
-            HStack {
-                if let ram = item.resident {
-                    Text(String(format: "%.2f GB now", Double(ram)/1024))
-                    if let delta = item.change {
-                        Text(delta == 0 ? "Unchanged" : String(format: "%+d MiB", delta))
-                            .foregroundStyle(delta > 0 ? Color.primary : Color.secondary)
-                    }
-                    Spacer()
-                    Button(data.copied == item.pid ? "Copied" : "Copy PID \(String(item.pid))") {
-                        let pasteboard = NSPasteboard.general
-                        pasteboard.clearContents()
-                        if pasteboard.setString(String(item.pid), forType: .string) { data.copied = item.pid }
-                    }.controlSize(.small)
-                } else { Text("Process ended or unavailable").foregroundStyle(.secondary) }
-            }.font(.callout)
-            if item.count > 1 {
-                Text("Latest of \(item.count) readings · increases are not added together")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-        }.padding(10).background(.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 9))
     }
 
     private var report: some View {

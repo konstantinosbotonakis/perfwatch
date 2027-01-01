@@ -99,7 +99,8 @@ func diagnostics(_ file: URL, regular: Bool, growthMB: Int = 512, lowDisk: Bool 
     }
     for (pid, delta) in growth where regular {
         guard let sample = next[pid] else { continue }
-        print("GROWTH \(describe(pid)) +\(delta / 1024) MiB RSS across \(sample.rises) increases")
+        let muted = GrowthIdentity(pid: pid, start: sample.started).ignored(in: file.deletingLastPathComponent())
+        print("GROWTH \(describe(pid)) +\(delta / 1024) MiB RSS across \(sample.rises) increases" + (muted ? " | muted" : ""))
     }
     if lowDisk {
         for (pid, bytes) in writers.sorted(by: { $0.1 > $1.1 }).prefix(5) {

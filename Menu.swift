@@ -32,7 +32,7 @@ func isRunning(_ output: String) -> Bool {
     output.range(of: #"(?m)^\s*state\s*=\s*running\s*$"#, options: .regularExpression) != nil
 }
 
-func command(_ executable: String, _ arguments: [String]) -> (Int32, String) {
+func command(_ executable: String, _ arguments: [String], timeout: TimeInterval? = nil) -> (Int32, String) {
     let process = Process()
     let pipe = Pipe()
     process.executableURL = URL(fileURLWithPath: executable)
@@ -41,6 +41,9 @@ func command(_ executable: String, _ arguments: [String]) -> (Int32, String) {
     process.standardError = FileHandle.nullDevice
     do {
         try process.run()
+        let deadline = DispatchWorkItem { if process.isRunning { process.terminate() } }
+        if let timeout { DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: deadline) }
+        defer { deadline.cancel() }
         let data = pipe.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
         return (process.terminationStatus, String(data: data, encoding: .utf8) ?? "")
@@ -91,6 +94,27 @@ func selfTest() {
     do {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
+        let identity = GrowthIdentity.current(getpid())!
+        try identity.ignore(true, in: root)
+        expect(identity.ignored(in: root), "mute only this process")
+        let recycled = GrowthIdentity(pid: getpid(), start: identity.start + 1)
+        expect(!recycled.ignored(in: root) && (try? recycled.ignore(false, in: root)) == nil, "reject reused PID")
+        try identity.ignore(false, in: root)
+        expect(!identity.ignored(in: root), "restore growth alerts")
+        let id = String(repeating: "a", count: 64)
+        let web = Container("\(id)|web|running|demo|web:1"[...])!
+        let db = Container("\(String(repeating: "b", count: 64))|db|paused|demo|postgres"[...])!
+        expect(Container("--bad|web|running|demo|web"[...]) == nil && db.state == "paused", "validate container identity")
+        expect(Engine.detect(getpid()) == nil, "only Apple VM processes qualify for engine controls")
+        expect(Engine.podman("lab").restartArguments == ["machine","restart","lab"] &&
+               Engine.docker.restartArguments.prefix(2) == ["desktop","restart"], "restart only the named local engine")
+        let listed = try Engine.active("\(db.id)|db|paused|demo|postgres\n\(id)|web|exited|demo|web:1")
+        expect(listed == [db], "paused containers remain available for resume")
+        let config = root.appendingPathComponent("config.plist")
+        try PropertyListEncoder().encode(["PROTECTED_CONTAINERS": ["db"]]).write(to: config)
+        expect((try? checkProtection(process: "vm", rows: [web,db], target: web, config: config)) == nil, "protected sibling")
+        expect((try? checkProtection(process: "vm", rows: [db], target: nil, config: config)) == nil, "protected VM")
+        try checkProtection(process: "vm", rows: [web], target: web, config: config)
         for name in ["last-success", "ui-alive", "heartbeat-alive"] {
             let url = root.appendingPathComponent(name)
             try Data().write(to: url)
@@ -137,12 +161,20 @@ func selfTest() {
     2026-01-02 11:51:00 GROWTH 501 Example +696 MiB RSS across 3 increases
     2026-01-02 11:53:00 GROWTH 502 Example 2 +519 MiB RSS across 3 increases
     2026-01-02 11:54:00 GROWTH 503 Example 3 +672 MiB RSS across 3 increases
-    2026-01-02 11:55:00 GROWTH 501 Example +918 MiB RSS across 4 increases
+    2026-01-02 11:55:00 GROWTH 501 Example +918 MiB RSS across 4 increases | muted
     2026-01-02 11:59:00 EXTRA idle 78% | used 61G | pressure 1
     """
     let growth = Timeline(log: growthLog, now: date)
     expect(growth.attentionCount == 3 && growth.growth[501]?.increase == 918 && growth.growth[501]?.count == 2, "group rolling increases by process")
     expect(Condition(growth, now: date, thermal: "Nominal", problems: []).level == .caution, "growth alone is not critical")
+    var card = growth.growth[501]!
+    card.resident = 1024
+    card.change = 0
+    expect(card.advice(pressure: 1).contains("stable"), "stable memory")
+    card.change = 50
+    expect(card.advice(pressure: 2).contains("under pressure") && card.advice(pressure: nil).contains("unavailable"), "pressure and stale data")
+    card.change = -10
+    expect(card.advice(pressure: 1).contains("falling"), "falling memory")
     let later = Timeline(log: growthLog, now: date.addingTimeInterval(601))
     expect(later.attentionCount == 0 && later.growth.count == 3, "history remains after attention expires")
     expect(level(2, failures: 3) == .critical, "multiple active failures")

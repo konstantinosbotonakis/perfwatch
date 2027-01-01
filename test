@@ -10,13 +10,29 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 xcrun swiftc ProcessCPU.swift History.swift HistoryTests.swift -o "$tmp/history"
 "$tmp/history"
-xcrun swiftc ProcessCPU.swift Diagnostics.swift DiagnosticsTests.swift -o "$tmp/check"
+xcrun swiftc ProcessCPU.swift GrowthIdentity.swift Diagnostics.swift DiagnosticsTests.swift -o "$tmp/check"
 "$tmp/check"
 printf '%s 1 10 0 /bin/zsh\n1 0 50 0 /sbin/launchd\n2 1 20 52 /usr/bin/com.eset.endpoint\n3 1 100 90 /bin/node\n4 3 100 81 /bin/git\n5 1 30 15 /Applications/ESET Example.app/Contents/MacOS/odfeeder\n' $$ |
   build-output/bin/perfwatch-uiprobe diagnose "$tmp/mock.json" regular > "$tmp/diagnosis"
 grep -q 'ESET com.eset.endpoint=52' "$tmp/diagnosis"
 grep -q 'odfeeder: active' "$tmp/diagnosis"
 grep -q 'git <- node' "$tmp/diagnosis"
+# A muted instance keeps its growth reading. A different start time restores alerts.
+probe=build-output/bin/perfwatch-uiprobe
+identity=$("$probe" activity $$)
+started=${${identity#*:}%%:*}
+for marker in "$started" 0;do
+ printf '%s' "$marker" > "$tmp/ignore-growth-$$"
+ printf '[%s,{"started":%s,"written":0,"read":0,"rss":300000,"time":%s,"baseline":1000,"rises":2}]' \
+   $$ "$started" "$(( $(date +%s) - 300 ))" > "$tmp/growth.json"
+ printf '%s 1 800000 0 /bin/zsh\n' $$ | GROWTH_MB=512 "$probe" diagnose "$tmp/growth.json" regular > "$tmp/events"
+ grep -q "^GROWTH $$ " "$tmp/events"
+ if [[ $marker == 0 ]];then
+   if grep -q ' | muted' "$tmp/events";then exit 1;fi
+ else
+   grep -q ' | muted' "$tmp/events"
+ fi
+done
 export HOME="$tmp"
 unset PERFWATCH_STOP_DEV PERFWATCH_STOP_DOCKER PERFWATCH_RESTART_EVENTS
 mkdir "$tmp/mock"

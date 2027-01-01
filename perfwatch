@@ -183,7 +183,7 @@ for detail in ${(f)details}; do
       fi
       cwd=$(lsof -a -p "$target" -d cwd -Fn 2>/dev/null | awk '/^n/ {sub(/^n/,""); sub(/.*\//,""); print; exit}')
       [[ -n $cwd && $cwd != ${HOME:t} ]] && detail+=" | directory: $cwd"
-      if [[ $kind == GROWTH ]]; then
+      if [[ $kind == GROWTH && $detail != *" | muted"* ]]; then
         notify "growth-$target" "Sustained memory growth in PID $target. Check the local Perfwatch log."
       fi ;;
   esac

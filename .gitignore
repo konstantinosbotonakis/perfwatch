@@ -8,6 +8,9 @@
 !/Diagnostics.swift
 !/DiagnosticsTests.swift
 !/ProcessCPU.swift
+!/GrowthIdentity.swift
+!/Workloads.swift
+!/GrowthCard.swift
 !/History.swift
 !/HistoryTests.swift
 !/Menu.swift
