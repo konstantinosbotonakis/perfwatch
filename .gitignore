@@ -7,6 +7,7 @@
 !/test
 !/Diagnostics.swift
 !/DiagnosticsTests.swift
+!/ProcessCPU.swift
 !/History.swift
 !/HistoryTests.swift
 !/Menu.swift

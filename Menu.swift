@@ -107,7 +107,7 @@ func selfTest() {
     let date = timestamp.date(from: "2026-01-02 12:00:00")!
     let example = Timeline(log: """
     2026-01-01 11:30:00 ALERT old
-    2026-01-02 11:30:00 load 1 | cpu 65% idle | mem 4G used | pressure 1 | disk 55 GB free | top: Example App 156.5%
+    2026-01-02 11:30:00 load 1 | cpu 65% idle | mem 4G used | pressure 1 | disk 55 GB free | top: searchpartyd 723989509%, Example App 156.5%
     2026-01-02 11:31:00 EXTRA idle 42.5% | used 512M | pressure 2 | top: Example App 90.0%
     2026-01-02 11:33:00 load malformed
     2026-01-02 11:35:00 UI_STALL 5.5s | top: Example App 56%
@@ -117,6 +117,7 @@ func selfTest() {
     """, now: date)
     expect(example.samples.count == 2 && example.samples.first?.cpu == 35, "CPU used")
     expect(example.samples.last?.memory == 0.5 && example.samples.last?.cpu == 57.5, "extra samples")
+    expect(example.peaks["searchpartyd"] == nil && example.samples.first?.top == "Example App 156.5%", "exclude impossible CPU from chart and hover")
     expect(example.disk == "55 GB free" && example.peaks["Example App"] == 156.5, "disk and CPU peaks")
     expect(example.incidents.count == 2 && example.stalls == 1, "event deduplication and date filter")
     expect(example.verified == 1 && example.unconfirmed == 1, "recovery outcomes")

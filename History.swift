@@ -142,12 +142,7 @@ func updateHistory(state: URL, log: URL, now: Date) throws {
                     memories.append(n * (raw.hasSuffix("G") ? 1024 : raw.hasSuffix("K") ? 1 / 1024 : 1))
                 }
                 if let range = body.range(of: "| top: ") {
-                    for item in body[range.upperBound...].split(separator: ",") {
-                        let s = item.trimmingCharacters(in: .whitespaces)
-                        guard let cpu = number(#" ([0-9.]+)%$"#, s).flatMap(Double.init),
-                              let split = s.range(of: #" [0-9.]+%$"#, options: .regularExpression) else { continue }
-                        let name = String(s[..<split.lowerBound])
-                        guard !name.isEmpty else { continue }
+                    for (name, cpu, _) in processReadings(String(body[range.upperBound...])) {
                         let old = offenders[name] ?? (0, 0)
                         offenders[name] = (old.count + 1, max(old.peak, cpu))
                     }

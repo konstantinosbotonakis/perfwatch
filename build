@@ -25,8 +25,8 @@ if [[ ${1:-} == --universal ]]; then
   bin="@HOME@/Library/Application Support/perfwatch/bin"
   compile perfwatch-installer Installer.swift
 fi
-compile perfwatch-menu Menu.swift Dashboard.swift Network.swift Usage.swift Access.swift AddressInfo.swift Updates.swift
-compile perfwatch-uiprobe perfwatch-uiprobe.swift Diagnostics.swift History.swift
+compile perfwatch-menu ProcessCPU.swift Menu.swift Dashboard.swift Network.swift Usage.swift Access.swift AddressInfo.swift Updates.swift
+compile perfwatch-uiprobe perfwatch-uiprobe.swift ProcessCPU.swift Diagnostics.swift History.swift
 
 agent() {
   local label=$1 file="$out/$1.plist"

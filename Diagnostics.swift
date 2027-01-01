@@ -59,7 +59,8 @@ func diagnostics(_ file: URL, regular: Bool, growthMB: Int = 512, lowDisk: Bool 
     while let line = readLine() {
         let fields = line.split(maxSplits: 4, whereSeparator: { $0.isWhitespace })
         guard fields.count == 5, let pid = Int32(fields[0]), let parent = Int32(fields[1]),
-              let rss = Int(fields[2]), let cpu = Double(fields[3]) else { continue }
+              let rss = Int(fields[2]), let cpu = Double(fields[3]),
+              (0...processCPUCapacity).contains(cpu) else { continue }
         let path = String(fields[4])
         let name = (path as NSString).lastPathComponent
         names[pid] = name

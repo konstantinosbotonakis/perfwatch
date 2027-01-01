@@ -19,7 +19,7 @@ import Foundation
         let old = "2026-05-01 11:00:00 THERMAL fair\n"
         try old.write(to: legacy, atomically: true, encoding: .utf8)
         let sample = """
-        2026-05-01 12:00:00 load 1 2 3 | cpu 30 idle | mem 10G used | pressure 2 | top: Example 90.0%, Other 20.0%
+        2026-05-01 12:00:00 load 1 2 3 | cpu 30 idle | mem 10G used | pressure 2 | top: Example 90.0%, Other 20.0%, searchpartyd 723989509%
         2026-05-01 12:01:00 EXTRA idle 20 | used 11G | pressure 4 | top: Example 110.0%
         2026-05-01 12:02:00 GROWTH 5 Example +600 MiB RSS across 3 increases
         2026-05-01 12:03:00 STALL 3.0s | pressure 2
@@ -32,6 +32,7 @@ import Foundation
         try updateHistory(state: state, log: log, now: day1)
         let report = state.appendingPathComponent("daily.txt")
         var output = try String(contentsOf: report, encoding: .utf8)
+        precondition(!output.contains("searchpartyd"), "impossible CPU in daily report")
         precondition(output.contains("Example: peak 110.0%, 2 observations"))
         precondition(output.contains("first 10240 MiB, last 11264 MiB"))
         precondition(output.contains("growth alerts: 1"))

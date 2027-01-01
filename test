@@ -8,9 +8,9 @@ zsh -n perfwatch
 build-output/bin/perfwatch-menu --test
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-xcrun swiftc History.swift HistoryTests.swift -o "$tmp/history"
+xcrun swiftc ProcessCPU.swift History.swift HistoryTests.swift -o "$tmp/history"
 "$tmp/history"
-xcrun swiftc Diagnostics.swift DiagnosticsTests.swift -o "$tmp/check"
+xcrun swiftc ProcessCPU.swift Diagnostics.swift DiagnosticsTests.swift -o "$tmp/check"
 "$tmp/check"
 printf '%s 1 10 0 /bin/zsh\n1 0 50 0 /sbin/launchd\n2 1 20 52 /usr/bin/com.eset.endpoint\n3 1 100 90 /bin/node\n4 3 100 81 /bin/git\n5 1 30 15 /Applications/ESET Example.app/Contents/MacOS/odfeeder\n' $$ |
   build-output/bin/perfwatch-uiprobe diagnose "$tmp/mock.json" regular > "$tmp/diagnosis"
@@ -47,9 +47,13 @@ if grep -q sudo "$tmp/invocations"; then exit 1; fi
 # Use a deterministic hot process for burst and recovery timing checks.
 cat > "$tmp/mock/top" <<'MOCK'
 #!/bin/sh
-printf 'Processes: first\nProcesses: second\nCPU usage: 30%% user, 10%% sys, 60%% idle\nPhysMem: 5G used\n12345 85.0 node\n'
+printf 'Processes: first\nProcesses: second\nCPU usage: 30%% user, 10%% sys, 60%% idle\nPhysMem: 5G used\n12344 723989509 searchpartyd\n12345 85.0 node\n12346 50.0 com.apple.Virtua\n12347 40.0 com.apple.Virtualization.VirtualMachine\n12348 30.0 com.apple.Virtua\n'
 MOCK
-chmod +x "$tmp/mock/top"
+cat > "$tmp/mock/lsof" <<'MOCK'
+#!/bin/sh
+printf 'p12346\nn/test/Library/Containers/com.docker.docker/Data/vms/0/data/Docker.raw\np12347\nn/test/containers/podman/machine/applehv/custom.raw\n'
+MOCK
+chmod +x "$tmp/mock/top" "$tmp/mock/lsof"
 # Missing stats must never count as another idle interval.
 cat > "$tmp/mock/docker" <<'MOCK'
 #!/bin/sh
@@ -71,6 +75,8 @@ state=${idle:h}
 rm -f "$state/last-regular"
 print "$(( $(date +%s) - 86500 )) $(( $(date +%s) - 300 )) abc123abc123:0B/0B:0B/0B," > "$idle/docker-project-group"
 run
+grep -q 'top: node 85.0%, Docker VM 50.0%, Podman VM 40.0%' "$log"
+[[ ! -e $state/strikes/12344 ]]
 [[ ! -e $tmp/stopped && ! -e $idle/docker-project-group && -s $state/burst-until ]]
 run
 [[ $(<"$state/strikes/12345") == 1 ]]

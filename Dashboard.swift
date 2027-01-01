@@ -92,19 +92,17 @@ struct Timeline {
                       let amount = Double(memory.dropLast()), amount.isFinite, amount >= 0,
                       let pressure = Int(field("pressure ") ?? "") else { continue }
                 if let free = field("disk ") { disk = free }
-                for item in (field("top: ") ?? "").components(separatedBy: ", ") {
-                    guard let space = item.lastIndex(of: " "), item.hasSuffix("%"),
-                          let value = Double(item[item.index(after: space)...].dropLast()), value.isFinite, value > 0 else { continue }
-                    let name = String(item[..<space])
-                    if !name.isEmpty && name != "top" { peaks[name] = max(peaks[name] ?? 0, value) }
+                let readings = processReadings(field("top: ") ?? "")
+                for item in readings where item.cpu > 0 {
+                    peaks[item.name] = max(peaks[item.name] ?? 0, item.cpu)
                 }
                 samples.append(Sample(date: date, cpu: 100-idle, memory: amount * scale,
-                                      pressure: pressure, top: field("top: ") ?? ""))
+                                      pressure: pressure, top: readings.map(\.raw).joined(separator: ", ")))
             case "STALL", "UI_STALL":
                 stalls += 1
                 let duration = first.split(separator: " ").dropFirst().first ?? ""
                 incident((first.hasPrefix("UI") ? "Screen freeze" : "System stall") + " · " + duration,
-                         "Busiest afterwards: " + (field("top: ") ?? "unknown"))
+                         "Busiest afterwards: " + processReadings(field("top: ") ?? "").map(\.raw).joined(separator: ", "))
             case "ALERT":
                 let text = String(first.dropFirst(6))
                 if ["The screen froze", "The Mac froze", "Sustained memory growth", "Stopped ", "Requested ", "Could not confirm"].contains(where: text.hasPrefix) { continue }
