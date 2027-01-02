@@ -63,9 +63,9 @@ recover_servers() {
       reserve_action "$key" || continue
       if kill -TERM "$tree[@]" 2>/dev/null; then
         log "TERM orphaned dev server PID $pid after $elapsed"
-        notify dev-servers "Requested shutdown of idle development server PID $pid"
+        notify dev-servers $ALERT_COOLDOWN_SEC "Requested shutdown of idle development server PID $pid" alert.server "pid=$pid"
       else
-        log "ERROR incomplete shutdown of server PID $pid"
+        log "ERROR incomplete shutdown of server PID $pid | failure.server | pid=$pid"
       fi
       track server "$pid"
     done
@@ -75,19 +75,21 @@ recover_docker() {
   local listing stats id name project state group cpu net disk key count signature
   local -A members labels groups blocked restarting activity
   local -a ids
-  listing=$("$DOCKER" ps --format '{{.ID}}\t{{.Names}}\t{{.State}}\t{{.Label "com.docker.compose.project"}}') || return 1
+  listing=$("$DOCKER" ps --all --format '{{.ID}}\t{{.Names}}\t{{.State}}\t{{.Label "com.docker.compose.project"}}') || return 1
   [[ -n $listing ]] || return 0
   while IFS=$'\t' read -r id name state project; do
     [[ $id =~ '^[a-f0-9]{12}$' && $name =~ '^[a-zA-Z0-9][a-zA-Z0-9_.-]*$' ]] || return 1
     [[ -z $project || $project =~ '^[a-z0-9][a-z0-9_.-]*$' ]] || return 1
     group="container-$name"
     [[ -n $project ]] && group="project-$project"
-    groups[$id]=$group
-    labels[$id]=$name
-    members[$group]+="$id "
     if [[ -n ${protected_container[$name]} || ( -n $project && -n ${protected_project[$project]} ) ]]; then
       blocked[$group]=1
     fi
+    # A stopped container can still protect its group, but has no activity to check.
+    [[ $state == (exited|created|dead) ]] && continue
+    groups[$id]=$group
+    labels[$id]=$name
+    members[$group]+="$id "
     [[ $state == restarting ]] && restarting[$id]=1
     [[ $state == running || $state == restarting ]] || blocked[$group]=1
   done <<< "$listing"
@@ -108,7 +110,7 @@ recover_docker() {
       if [[ -n ${restarting[$id]} && -z ${blocked[$group]} ]]; then
         count=$("$DOCKER" inspect --format '{{.RestartCount}}' "$id")
         if [[ $count == <-> ]] && (( count >= DOCKER_RESTART_LOOP )) && reserve_action "loop-${labels[$id]}"; then
-          "$DOCKER" stop "$id" >/dev/null && track docker "$id" && notify "loop-$id" "Stopped crash-looping container ${labels[$id]}"
+          "$DOCKER" stop "$id" >/dev/null && track docker "$id" && notify "loop-$id" $ALERT_COOLDOWN_SEC "Stopped crash-looping container ${labels[$id]}" alert.loop "name=${labels[$id]}"
         fi
       fi
       [[ -n ${activity[$id]} && -z ${restarting[$id]} ]] || blocked[$group]=1
@@ -122,9 +124,9 @@ recover_docker() {
     reserve_action "$key" || continue
     if "$DOCKER" stop "$ids[@]" >/dev/null; then
       log "STOPPED idle Docker $group"
-      notify "$key" "Stopped idle Docker $group" 0
+      notify "$key" 0 "Stopped idle Docker $group" alert.idle "name=$group"
     else
-      log "ERROR incomplete shutdown of Docker $group"
+      log "ERROR incomplete shutdown of Docker $group | failure.stop | name=$group"
     fi
     for id in "$ids[@]"; do track docker "$id"; done
     rm -f "$STATE_DIR/quiet/$key"

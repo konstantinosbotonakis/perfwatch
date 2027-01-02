@@ -1,0 +1,15 @@
+#!/bin/zsh -f
+# Draw the app's screens from made-up data: ./preview <folder> [screen-state-appearance ...]
+set -eu
+cd "${0:A:h}"
+out=${1:?Pass an output folder}
+mkdir -p "$out"
+out=${out:A}
+shift
+tool=$(mktemp -d)
+trap 'rm -rf "$tool"' EXIT
+sources=(${=$(sed -n 's/^compile perfwatch-menu //p' build)})
+xcrun swiftc -D PREVIEW "$sources[@]" Preview.swift Strings.swift @strings/link -o "$tool/preview"
+# A separate home keeps previews away from real settings and history.
+mkdir "$tool/home"
+CFFIXED_USER_HOME="$tool/home" "$tool/preview" "$out" "$@"

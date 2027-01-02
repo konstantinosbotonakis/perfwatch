@@ -1,0 +1,2 @@
+-Xlinker -sectcreate -Xlinker __TEXT -Xlinker __strings_el -Xlinker strings/el.json
+-Xlinker -sectcreate -Xlinker __TEXT -Xlinker __strings_en -Xlinker strings/en.json

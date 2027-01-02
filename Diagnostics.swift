@@ -92,7 +92,7 @@ func diagnostics(_ file: URL, regular: Bool, growthMB: Int = 512, lowDisk: Bool 
         var chain: [String] = []
         var id = pid
         while id > 1, let name = names[id], chain.count < 8 {
-            chain.append(name)
+            chain.append(name.replacing("|", with: " "))  // it separates the fields of a log line
             id = parents[id] ?? 0
         }
         return "\(pid) " + chain.joined(separator: " <- ")

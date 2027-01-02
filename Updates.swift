@@ -1,10 +1,9 @@
 import Foundation
 import CryptoKit
 
-struct UpdateError: LocalizedError {
-    let message: String
-    var errorDescription: String? { message }
-    init(_ message: String) { self.message = message }
+struct UpdateError: Explained {
+    let phrase: Phrase
+    init(_ name: String) { phrase = Phrase("update.error." + name) }
 }
 
 struct Release: Decodable {
@@ -32,14 +31,14 @@ struct Release: Decodable {
         guard !draft, !prerelease, tag_name.hasPrefix("v"), Self.valid(version), Self.valid(current),
               author.login == "github-actions[bot]",
               target_commitish.range(of: "^[a-f0-9]{40}$", options: .regularExpression) != nil
-        else { throw UpdateError("Unrecognised release. Update skipped.") }
+        else { throw UpdateError("unrecognised") }
         return version.compare(current, options: .numeric) == .orderedDescending
     }
 
     func asset(_ name: String) throws -> Asset {
         guard let asset = assets.first(where: { $0.name == name }),
               asset.uploader.login == author.login, (1...100_000_000).contains(asset.size)
-        else { throw UpdateError("Missing or untrusted release asset.") }
+        else { throw UpdateError("asset") }
         return asset
     }
 
@@ -49,7 +48,7 @@ struct Release: Decodable {
 
     func verify(_ data: Data, asset: Asset) throws {
         guard data.count == asset.size, asset.digest == "sha256:" + Self.digest(data)
-        else { throw UpdateError("Release checksum failed. Update cancelled.") }
+        else { throw UpdateError("checksum") }
     }
 }
 
@@ -79,7 +78,7 @@ enum Updater {
         let result = pipe.fileHandleForReading.readDataToEndOfFile()
         task.waitUntilExit()
         guard task.terminationStatus == 0 else {
-            throw UpdateError("Could not reach GitHub. Try again later.")
+            throw UpdateError("offline")
         }
         return result
     }
@@ -95,12 +94,12 @@ enum Updater {
             }
             let workflow_runs: [Run]
         }
-        guard try release.newer(than: current) else { throw UpdateError("Already up to date.") }
+        guard try release.newer(than: current) else { throw UpdateError("upToDate") }
         let sha = release.target_commitish
         let runs = try JSONDecoder().decode(Runs.self, from: api("actions/workflows/macos.yml/runs?branch=main&status=success&head_sha=" + sha))
         guard runs.workflow_runs.contains(where: { $0.head_sha == sha && $0.head_branch == "main" &&
             $0.conclusion == "success" && ["push", "workflow_dispatch"].contains($0.event) })
-        else { throw UpdateError("No successful main build yet. Try again later.") }
+        else { throw UpdateError("build") }
 
         func fetch(_ name: String) throws -> Data {
             let asset = try release.asset(name)
@@ -112,7 +111,7 @@ enum Updater {
         let archive = try fetch(name)
         let checksum = try fetch(name + ".sha256")
         guard String(decoding: checksum, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines) == Release.digest(archive) + "  " + name
-        else { throw UpdateError("Archive does not match the published checksum.") }
+        else { throw UpdateError("archive") }
 
         let folder = state.appendingPathComponent("update-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions:0o700])
@@ -120,14 +119,14 @@ enum Updater {
             let zip = folder.appendingPathComponent(name)
             try archive.write(to: zip)
             let app = folder.appendingPathComponent("Perfwatch.app")
-            guard command("/usr/bin/ditto", ["-x","-k",zip.path,folder.path]).0 == 0,
-                  command("/usr/bin/codesign", ["--verify","--deep","--strict",app.path]).0 == 0,
+            guard command("/usr/bin/ditto", ["-x","-k",zip.path,folder.path], timeout: 120).0 == 0,
+                  command("/usr/bin/codesign", ["--verify","--deep","--strict",app.path], timeout: 120).0 == 0,
                   let bundle = Bundle(url: app), bundle.bundleIdentifier == "local.perfwatch.installer",
                   bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String == release.version,
                   let executable = bundle.executableURL,
-                  command(executable.path, ["--test"]).0 == 0,
-                  command(app.appendingPathComponent("Contents/Resources/perfwatch-menu").path, ["--test"]).0 == 0
-            else { throw UpdateError("The downloaded app failed verification.") }
+                  command(executable.path, ["--test"], timeout: 180).0 == 0,
+                  command(app.appendingPathComponent("Contents/Resources/perfwatch-menu").path, ["--test"], timeout: 180).0 == 0
+            else { throw UpdateError("verification") }
             try FileManager.default.removeItem(at: zip)
             return executable
         } catch {
@@ -142,7 +141,7 @@ enum Updater {
             .deletingLastPathComponent().deletingLastPathComponent()
         guard folder.deletingLastPathComponent().path == state.path,
               UUID(uuidString: String(folder.lastPathComponent.dropFirst(7))) != nil else {
-            throw UpdateError("Unexpected staging directory.")
+            throw UpdateError("staging")
         }
         let job = folder.appendingPathComponent("update.plist")
         let plist: [String: Any] = [
@@ -153,7 +152,7 @@ enum Updater {
         do {
             try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0).write(to: job)
             guard command("/bin/launchctl", ["bootstrap", "gui/\(getuid())", job.path]).0 == 0
-            else { throw UpdateError("macOS could not start the installer.") }
+            else { throw UpdateError("launch") }
         } catch {
             try? FileManager.default.removeItem(at: folder)
             throw error
@@ -166,7 +165,7 @@ final class UpdateSettings: ObservableObject {
         didSet { UserDefaults.standard.set(!automatic, forKey: "manualUpdates") }
     }
     @Published var busy = false
-    @Published var message = ""
+    @Published var message: Phrase?
     @Published var available: Release?
     #if RELEASE_BUILD
     let version = Updater.current
@@ -178,45 +177,54 @@ final class UpdateSettings: ObservableObject {
     func start() {
         guard version != nil else { return }
         let error = Updater.state.appendingPathComponent("update-error")
-        if let failure = try? String(contentsOf: error, encoding: .utf8) { message = failure }
+        // The installer writes one English sentence, because an older menu may show it after a rollback.
+        if let failure = try? String(contentsOf: error, encoding: .utf8) {
+            let version = failure.firstMatch(of: #/Update to ([0-9.]+) failed/#).map { String($0.1) }
+            message = version.map { Phrase("update.failed", ["version": .text($0)]) } ?? Phrase("update.stuck")
+        }
         timer = Timer.scheduledTimer(withTimeInterval: 3600, repeats: true) { [weak self] _ in self?.scheduledCheck() }
         DispatchQueue.main.asyncAfter(deadline: .now()+30) { [weak self] in self?.scheduledCheck() }
     }
 
     func scheduledCheck() {
         let last = UserDefaults.standard.double(forKey: "lastUpdateCheck")
-        if automatic && Date().timeIntervalSince1970 - last >= 86400 { check(install: true) }
+        if automatic && Date().timeIntervalSince1970 - last >= 86400 { check(install: true, scheduled: true) }
     }
 
-    func check(install: Bool) {
+    func check(install: Bool, scheduled: Bool = false) {
         guard !busy, let version else { return }
         available = nil
         busy = true
-        message = install ? "Checking and verifying updates…" : "Checking GitHub…"
-        UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: "lastUpdateCheck")
+        message = Phrase(install ? "update.verifying" : "update.checking")
         DispatchQueue.global(qos: .utility).async {
+            let release: Release
+            do { release = try Updater.latest() } catch {
+                // Offline is normal on a laptop. A scheduled check stays quiet and tries again within the hour.
+                DispatchQueue.main.async { self.message = scheduled ? nil : error.phrase; self.busy = false }
+                return
+            }
+            UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: "lastUpdateCheck")
             do {
-                let release = try Updater.latest()
                 let newer = try release.newer(than: version)
                 if newer && install {
                     let executable = try Updater.prepare(release, current: version)
                     try Updater.install(executable, version: release.version)
                     DispatchQueue.main.async {
-                        self.message = "Installing \(release.version)…"
+                        self.message = Phrase("update.installing", ["version": .text(release.version)])
                         DispatchQueue.main.asyncAfter(deadline: .now()+60) {
-                            self.message = "Installation did not finish. Try again."
+                            self.message = Phrase("update.stuck")
                             self.busy = false
                         }
                     }
                 } else {
                     DispatchQueue.main.async {
                         self.available = newer ? release : nil
-                        self.message = newer ? "Version \(release.version) available" : "Up to date · \(version)"
+                        self.message = newer ? Phrase("update.available", ["version": .text(release.version)]) : Phrase("update.current", ["version": .text(version)])
                         self.busy = false
                     }
                 }
             } catch {
-                DispatchQueue.main.async { self.message = error.localizedDescription; self.busy = false }
+                DispatchQueue.main.async { self.message = error.phrase; self.busy = false }
             }
         }
     }

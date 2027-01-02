@@ -28,6 +28,7 @@ with (app/'Contents/Info.plist').open('wb') as file:
         CFBundleIdentifier="local.perfwatch.installer", CFBundleIconFile="AppIcon",
         CFBundlePackageType="APPL", CFBundleInfoDictionaryVersion="6.0",
         CFBundleShortVersionString=version, CFBundleVersion=version,
+        CFBundleLocalizations=["el", "en"], CFBundleDevelopmentRegion="el",
         LSMinimumSystemVersion="14.0", NSHighResolutionCapable=True), file)
 for file in (app/'Contents/Resources').glob('*.plist'):
     with file.open('rb') as f: data = plistlib.load(f)

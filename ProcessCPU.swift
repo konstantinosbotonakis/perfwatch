@@ -13,3 +13,18 @@ func processReadings(_ text: String) -> [(name: String, cpu: Double, raw: String
         return (name, cpu, item)
     }
 }
+
+// Memory in use, in GB, counted like Activity Monitor: apps, wired and compressed.
+// top also counts cached files, so a healthy Mac looks full there.
+func usedMemory() -> Double? {
+    var memory = vm_statistics64()
+    var count = mach_msg_type_number_t(MemoryLayout<vm_statistics64>.size / MemoryLayout<integer_t>.size)
+    let host = mach_host_self()
+    defer { mach_port_deallocate(mach_task_self_, host) }
+    let status = withUnsafeMutablePointer(to: &memory) {
+        $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { host_statistics64(host, HOST_VM_INFO64, $0, &count) }
+    }
+    guard status == KERN_SUCCESS else { return nil }
+    let pages = Double(memory.internal_page_count) - Double(memory.purgeable_count) + Double(memory.wire_count) + Double(memory.compressor_page_count)
+    return pages * Double(getpagesize()) / 1_073_741_824
+}

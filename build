@@ -10,22 +10,26 @@ install -m 600 Recovery.zsh config.example.plist "$out/bin/"
 compile() {
   local name=$1 arch
   shift
+  # Without this, a bare executable gets every macOS error message in English. No identifier, so preferences stay where they are.
+  if [[ $name == perfwatch-menu ]]; then set -- "$@" -Xlinker -sectcreate -Xlinker __TEXT -Xlinker __info_plist -Xlinker "$out/info.plist"; fi
   if [[ $universal == 1 ]]; then
     for arch in arm64 x86_64; do
-      xcrun swiftc -O -D RELEASE_BUILD -target "$arch-apple-macosx14.0" "$@" -o "$out/$name-$arch"
+      xcrun swiftc -O -D RELEASE_BUILD -target "$arch-apple-macosx14.0" "$@" Strings.swift @strings/link -o "$out/$name-$arch"
     done
     xcrun lipo -create "$out/$name-arm64" "$out/$name-x86_64" -output "$out/bin/$name"
   else
-    xcrun swiftc -O "$@" -o "$out/bin/$name"
+    xcrun swiftc -O "$@" Strings.swift @strings/link -o "$out/bin/$name"
   fi
 }
+plutil -create xml1 "$out/info.plist"
+plutil -insert CFBundleLocalizations -json '["el","en"]' "$out/info.plist"
 universal=0
 if [[ ${1:-} == --universal ]]; then
   universal=1
   bin="@HOME@/Library/Application Support/perfwatch/bin"
   compile perfwatch-installer Installer.swift
 fi
-compile perfwatch-menu ProcessCPU.swift GrowthIdentity.swift Workloads.swift GrowthCard.swift Menu.swift Dashboard.swift Network.swift Usage.swift Access.swift AddressInfo.swift Updates.swift
+compile perfwatch-menu Language.swift Timeline.swift Design.swift Hero.swift Story.swift Today.swift Components.swift Apps.swift Mac.swift ProcessCPU.swift GrowthIdentity.swift Workloads.swift GrowthCard.swift Menu.swift Dashboard.swift Network.swift Usage.swift Access.swift AddressInfo.swift Updates.swift
 compile perfwatch-uiprobe perfwatch-uiprobe.swift ProcessCPU.swift GrowthIdentity.swift Diagnostics.swift History.swift
 
 agent() {

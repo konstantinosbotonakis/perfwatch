@@ -5,12 +5,14 @@ permissions:
 jobs:
   test:
     runs-on: macos-15
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
       - run: ./test
+      # Build what a release needs before merging: both architectures and the installer.
+      - run: ./build --universal
 
   release:
     needs: test

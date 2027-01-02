@@ -1,0 +1,26 @@
+#!/usr/bin/env python3
+# Every key in the code exists in both languages, no key is unused, and no view holds its own words.
+import json, re, sys
+from pathlib import Path
+root = Path(__file__).resolve().parent
+el, en = (json.loads((root / 'strings' / (n + '.json')).read_text()) for n in ('el', 'en'))
+skip = ('Strings.swift', 'Preview.swift', 'AppIcon.swift')
+swift = {p.name: p.read_text() for p in root.glob('*.swift') if 'Tests' not in p.name and p.name not in skip}
+text, shell = '\n'.join(swift.values()), (root / 'perfwatch').read_text() + (root / 'Recovery.zsh').read_text()
+names = lambda v: [set(re.findall(r'\{([a-zA-Z]+)\}', s)) for s in (v.values() if isinstance(v, dict) else [v])]
+# A literal such as "apps.quit" counts as a key when its first word starts other keys, wherever it is written.
+groups = {k.split('.')[0] for k in el}
+used = {k for k in re.findall(r'"([a-zA-Z]+(?:\.[a-zA-Z0-9-]+)+)"', text) if k.split('.')[0] in groups and not k.endswith(('.txt', '.plist'))}
+used |= {k for k in re.findall(r'\b(?:L|Phrase)\("([a-zA-Z0-9.-]+)"', text) if not k.endswith('.')}
+used |= set(re.findall(r'\b((?:alert|failure)\.[a-z.]*[a-z])\b(?!\.\$)', shell))
+# The start of a key that is completed in code, as in "level.\(self)" or "update.error." + name.
+families = {f for f in re.findall(r'"([a-zA-Z]+\.(?:[a-zA-Z0-9]+\.)*)(?:\\\(|")', text) if f.split('.')[0] in groups}
+families |= set(re.findall(r'\b((?:alert|failure)\.[a-z.]*\.)\$', shell))
+problems = ['only in one language: ' + k for k in el.keys() ^ en.keys()]
+problems += ['different placeholders: ' + k for k in el.keys() & en.keys() if any(n != names(el[k])[0] for n in names(el[k]) + names(en[k]))]
+problems += ['missing key: ' + k for k in sorted(used - el.keys())]
+problems += ['missing group: ' + f for f in sorted(families) if not any(k.startswith(f) for k in el)]
+problems += ['unused key: ' + k for k in sorted(el.keys() - used) if not any(k.startswith(f) for f in families)]
+literal = re.compile(r'\b(?:Text|Button|Label|Toggle|Picker|Menu|TextField|Stat|Notice|help|accessibilityLabel|accessibilityValue|addButton)\((?:text: |withTitle: )?"[^"\\]*[A-Za-z]{2,}')
+problems += ['words in code: %s:%d' % (n, i) for n, s in swift.items() for i, l in enumerate(s.split('\n'), 1) if literal.search(l) and 'Text("Perfwatch")' not in l]
+print('\n'.join(problems) or '%d strings checked' % len(el)); sys.exit(bool(problems))

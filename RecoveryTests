@@ -46,7 +46,7 @@ writes=0
 service=running
 mock_engine() {
   case "$1" in
-    ps) printf 'abc123abc123\tweb\t%s\tgroup\n' "$service" ;;
+    ps) printf 'abc123abc123\tweb\t%s\tgroup\nabc123abc124\tdb\texited\tgroup\n' "$service" ;;
     stats) printf 'abc123abc123\t0.00%%\t%sB / 0B\t%sB / 0B\n' "$traffic" "$writes" ;;
     inspect) print 12 ;;
     stop) touch "$STATE_DIR/stop" ;;
@@ -75,6 +75,11 @@ protected_container[web]=1
 recover_docker
 [[ ! -f "$STATE_DIR/stop" ]]
 unset 'protected_container[web]'
+# A stopped container still protects the rest of its group.
+protected_container[db]=1
+recover_docker
+[[ ! -f "$STATE_DIR/stop" ]]
+unset 'protected_container[db]'
 recover_docker
 [[ -f "$STATE_DIR/stop" ]]
 print 'Recovery safeguards passed'

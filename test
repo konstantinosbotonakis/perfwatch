@@ -3,14 +3,20 @@ set -eu
 cd "${0:A:h}"
 zsh -n perfwatch
 ./build
-./ManageTests
-./RecoveryTests
-build-output/bin/perfwatch-menu --test
+# These use separate temporary folders, so they can run side by side.
+checks=()
+for check in ./ManageTests ./RecoveryTests ./SamplerTests ./StringsTests 'build-output/bin/perfwatch-menu --test'; do
+  ${=check} &
+  checks+=("$!")
+done
+for check in $checks; do wait $check; done
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-xcrun swiftc ProcessCPU.swift History.swift HistoryTests.swift -o "$tmp/history"
-"$tmp/history"
+xcrun swiftc ProcessCPU.swift History.swift HistoryTests.swift Strings.swift @strings/link -o "$tmp/history" &
+history_build=$!
 xcrun swiftc ProcessCPU.swift GrowthIdentity.swift Diagnostics.swift DiagnosticsTests.swift -o "$tmp/check"
+wait $history_build
+"$tmp/history"
 "$tmp/check"
 printf '%s 1 10 0 /bin/zsh\n1 0 50 0 /sbin/launchd\n2 1 20 52 /usr/bin/com.eset.endpoint\n3 1 100 90 /bin/node\n4 3 100 81 /bin/git\n5 1 30 15 /Applications/ESET Example.app/Contents/MacOS/odfeeder\n' $$ |
   build-output/bin/perfwatch-uiprobe diagnose "$tmp/mock.json" regular > "$tmp/diagnosis"
