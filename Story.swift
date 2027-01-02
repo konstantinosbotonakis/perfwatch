@@ -131,8 +131,9 @@ private struct EventRail: View {
             Path { $0.move(to: CGPoint(x: x, y: 22)); $0.addLine(to: CGPoint(x: x, y: y)) }.stroke(.primary.opacity(0.6), lineWidth: 1).allowsHitTesting(false)
             Circle().fill(.primary).frame(width: 5, height: 5).position(x: x, y: y).allowsHitTesting(false)
             Button { open((group.last { $0.id >= 0 } ?? group[0]).id) } label: {
-                EventMark(kind: group[0].kind, count: group.count).accessibilityHidden(true).frame(width: 24, height: 24).contentShape(Rectangle())
-            }.buttonStyle(.plain).help(text).accessibilityLabel(text).position(x: range.position(group[0], width), y: 12)
+                EventMark(kind: group[0].kind, count: group.count).frame(width: 24, height: 24).contentShape(Rectangle())
+            }.buttonStyle(.plain).help(text).accessibilityLabel(text).accessibilityRemoveTraits(.isSelected)  // the checkmark symbol brings that trait along
+                .position(x: range.position(group[0], width), y: 12)
         }
     }
 }
