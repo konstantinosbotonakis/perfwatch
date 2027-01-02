@@ -122,7 +122,7 @@ The **•••** menu changes the language, checks for updates and opens the da
 
 ### Language
 
-Perfwatch starts in Greek. Choose English in the installer or in the **•••** menu. The panel changes at once, and notifications and the daily report follow. The log keeps its neutral English lines, so existing scripts that read it continue to work.
+New installations start in Greek. Updates keep your language, and versions up to 1.0.4 stay in English. Switch in the installer or in the **•••** menu. The panel changes at once, and notifications and the daily report follow. The log keeps its neutral English lines, so existing scripts that read it continue to work.
 
 ## Network
 

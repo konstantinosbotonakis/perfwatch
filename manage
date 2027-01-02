@@ -91,7 +91,8 @@ def main():
     loaded = {s: call('print', domain + '/' + p['Label'], check=False) for s, (_, p) in found.items()}
     # Save exact bytes and modes for every path we may change before stopping jobs.
     paths = [v[0] for v in found.values()]
-    if action != 'uninstall': paths += list(dests.values()) + [bin_dir / n for n in binaries] + [state / 'config.plist']
+    language = state / 'language'
+    if action != 'uninstall': paths += list(dests.values()) + [bin_dir / n for n in binaries] + [state / 'config.plist', language]
     else: paths += [bin_dir / n for n in binaries] if owns_bin else []
     saved = {}
     for p in set(paths):
@@ -117,6 +118,8 @@ def main():
             config = state / 'config.plist'
             if not config.exists():
                 put(config, (out / 'bin/config.example.plist').read_bytes(), 0o600)
+            # Versions before the language choice were in English and saved none, so their users stay in English.
+            if not language.exists(): put(language, b'en' if found else b'el', 0o600)
             for s in types:
                 p = templates[s]
                 p['Label'] = main_label + s

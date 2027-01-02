@@ -89,6 +89,19 @@ exit 0
         self.assertEqual((self.bin / 'perfwatch').read_bytes(), executable)
         self.assertIn('bootstrap gui/', (self.root / 'calls').read_text())
 
+    def test_new_installs_are_greek_and_english_only_versions_stay_english(self):
+        language = self.bin.parent / 'language'
+        self.run_manage('install')
+        self.assertEqual(language.read_text(), 'el')
+        self.run_manage('upgrade')
+        self.assertEqual(language.read_text(), 'el')
+        language.unlink()
+        (self.root / 'fail').touch()
+        self.run_manage('upgrade', ok=False)
+        self.assertFalse(language.exists())
+        self.run_manage('upgrade')
+        self.assertEqual(language.read_text(), 'en')
+
     def test_read_only_folder_never_leaves_agents_stopped(self):
         self.run_manage('install')
         for action in ('upgrade', 'uninstall'):

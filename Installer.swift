@@ -37,6 +37,11 @@ private struct Installation {
         return labels
     }
 
+    // Versions before the language choice were in English and saved none, so their users stay in English.
+    func language(installed: Bool) -> Language {
+        fm.fileExists(atPath: Language.file(in: state).path) || !installed ? Language.saved(in: state) : .en
+    }
+
     // Without a language, as in an automatic update, the saved choice stays as it is.
     func change(remove: Bool, language: Language? = nil) throws {
         let old = try labels()
@@ -88,7 +93,8 @@ private struct Installation {
                 try fm.createDirectory(at: dir, withIntermediateDirectories: true)
             }
         }
-        if let language, !remove { changes[Language.file(in: state)] = Data(language.rawValue.utf8) }
+        // Always saved, so that the next update can tell this version from the English-only ones.
+        if !remove { changes[Language.file(in: state)] = Data((language ?? self.language(installed: !old.isEmpty)).rawValue.utf8) }
         let versionFile = state.appendingPathComponent("release-version")
         if remove { deletions.append(versionFile) }
         else if let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String {
@@ -174,9 +180,17 @@ private func test(_ resources: URL) throws {
         return true
     }
     try setup.change(remove: false)
-    guard Language.saved(in: setup.state) == .el, !FileManager.default.fileExists(atPath: Language.file(in: setup.state).path)
-    else { throw TestFailure(message: "Greek is the default") }
-    try setup.change(remove: false, language: .en)
+    let choice = Language.file(in: setup.state)
+    func saved() -> String? { try? String(contentsOf: choice, encoding: .utf8) }
+    guard saved() == "el" else { throw TestFailure(message: "A new installation starts in Greek") }
+    try setup.change(remove: false)
+    guard saved() == "el" else { throw TestFailure(message: "An update keeps Greek") }
+    try FileManager.default.removeItem(at: choice)  // as an English-only version leaves it
+    fail = true
+    try? setup.change(remove: false)
+    guard !fail, saved() == nil else { throw TestFailure(message: "A failed update leaves no language behind") }
+    try setup.change(remove: false)
+    guard saved() == "en" else { throw TestFailure(message: "An English-only version stays in English") }
     let sampler = Process()
     sampler.executableURL = URL(fileURLWithPath: "/bin/zsh")
     sampler.arguments = ["-f", setup.bin.appendingPathComponent("perfwatch").path, "ui-stall", "2.5"]
@@ -253,6 +267,8 @@ private func test(_ resources: URL) throws {
             Catalog.current = Catalog(Language.saved(in: setup.state))
             do {
                 let installed = try !setup.labels().isEmpty
+                var language = setup.language(installed: installed)
+                Catalog.current = Catalog(language)
                 let alert = NSAlert()
                 for _ in 0..<(installed ? 3 : 2) { alert.addButton(withTitle: "") }
                 if installed { alert.buttons[2].hasDestructiveAction = true }
@@ -263,7 +279,6 @@ private func test(_ resources: URL) throws {
                     for (button, key) in zip(alert.buttons, [installed ? "install.update" : "update.install", "action.cancel", "install.remove"]) { button.title = L(key) }
                 }
                 write()
-                var language = Language.saved(in: setup.state)
                 alert.accessoryView = LanguageControl(language) { language = $0; Catalog.current = Catalog($0); write(); alert.layout() }
                 let choice = alert.runModal()
                 if choice == .alertFirstButtonReturn || choice == .alertThirdButtonReturn {
