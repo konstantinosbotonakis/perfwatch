@@ -2,26 +2,12 @@ import AppKit
 import QuartzCore
 import SwiftUI
 import Foundation
-
-struct Check: Equatable {
-    let name: String
-    let problem: String?
-}
+import Combine
 
 func freshness(_ date: Date?, now: Date, limit: TimeInterval) -> Bool {
     guard let date = date else { return false }
     let age = now.timeIntervalSince(date)
     return age >= 0 && age <= limit
-}
-
-func sampleSummary(_ log: String) -> String {
-    for line in log.components(separatedBy: .newlines).reversed() {
-        guard let cpu = line.range(of: " | cpu "),
-              let mem = line.range(of: " | mem ", range: cpu.upperBound..<line.endIndex),
-              let end = line.range(of: " | pressure ", range: mem.upperBound..<line.endIndex) else { continue }
-        return "CPU \(line[cpu.upperBound..<mem.lowerBound]), memory \(line[mem.upperBound..<end.lowerBound])"
-    }
-    return "CPU and memory unavailable"
 }
 
 func restartEnabled(_ output: String) -> Bool {
@@ -32,30 +18,50 @@ func isRunning(_ output: String) -> Bool {
     output.range(of: #"(?m)^\s*state\s*=\s*running\s*$"#, options: .regularExpression) != nil
 }
 
-func command(_ executable: String, _ arguments: [String], timeout: TimeInterval? = nil) -> (Int32, String) {
+// A hung helper would stop a view from updating, so every call has a limit unless the user has to answer it.
+func command(_ executable: String, _ arguments: [String], timeout: TimeInterval? = 20, keeping: ((String) -> Bool)? = nil) -> (Int32, String) {
     let process = Process()
     let pipe = Pipe()
     process.executableURL = URL(fileURLWithPath: executable)
     process.arguments = arguments
+    // launchd sets no locale, and ps and lsof then garble names that are not ASCII.
+    process.environment = ProcessInfo.processInfo.environment.merging(["LC_CTYPE": "UTF-8"]) { _, new in new }
     process.standardOutput = pipe
     process.standardError = FileHandle.nullDevice
     do {
         try process.run()
-        let deadline = DispatchWorkItem { if process.isRunning { process.terminate() } }
+        let deadline = DispatchWorkItem {
+            guard process.isRunning else { return }
+            process.terminate()
+            // Some helpers ignore the polite request.
+            DispatchQueue.global().asyncAfter(deadline: .now() + 2) { if process.isRunning { kill(process.processIdentifier, SIGKILL) } }
+        }
         if let timeout { DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: deadline) }
         defer { deadline.cancel() }
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        let data: Data
+        if let keeping {
+            // The open files of a virtual machine fill 20 MB. Keep only the lines that matter.
+            var kept = Data(), rest = Data(), open = true
+            func check(_ line: Data) { if keeping(String(decoding: line, as: UTF8.self)) { kept.append(line); kept.append(10) } }
+            while open {
+                autoreleasepool {
+                    let chunk = pipe.fileHandleForReading.availableData
+                    open = !chunk.isEmpty
+                    var start = chunk.startIndex
+                    while let end = chunk[start...].firstIndex(of: 10) {
+                        check(rest + chunk[start..<end])
+                        rest.removeAll(keepingCapacity: true)
+                        start = end + 1
+                    }
+                    rest.append(chunk[start...])
+                }
+            }
+            if !rest.isEmpty { check(rest) }
+            data = kept
+        } else { data = pipe.fileHandleForReading.readDataToEndOfFile() }
         process.waitUntilExit()
-        return (process.terminationStatus, String(data: data, encoding: .utf8) ?? "")
+        return (process.terminationStatus, String(decoding: data, as: UTF8.self))
     } catch { return (-1, "") }
-}
-
-func tail(_ url: URL) -> String {
-    guard let file = try? FileHandle(forReadingFrom: url) else { return "" }
-    defer { try? file.close() }
-    guard let size = try? file.seekToEnd() else { return "" }
-    try? file.seek(toOffset: size > 131072 ? size - 131072 : 0)
-    return String(decoding: file.readDataToEndOfFile(), as: UTF8.self)
 }
 
 func modified(_ url: URL) -> Date? {
@@ -66,12 +72,15 @@ func checks(state: URL, now: Date, main: (Int32, String), ui: (Int32, String), h
     func marker(_ file: String, _ limit: TimeInterval) -> Bool {
         freshness(modified(state.appendingPathComponent(file)), now: now, limit: limit)
     }
+    func helper(_ name: Check.Name, _ result: (Int32, String), _ file: String) -> Check {
+        Check(name: name, state: result.0 != 0 ? .notLoaded : !isRunning(result.1) ? .notRunning : marker(file, 240) ? .ok : .stale)
+    }
     return [
-        Check(name: "Sampler agent", problem: main.0 == 0 ? nil : "not loaded"),
-        Check(name: "Samples", problem: marker("last-success", 720) ? nil : "missing or stale"),
-        Check(name: "UI probe", problem: ui.0 == 0 && isRunning(ui.1) && marker("ui-alive", 240) ? nil : "not running or stale"),
-        Check(name: "Heartbeat", problem: heartbeat.0 == 0 && isRunning(heartbeat.1) && marker("heartbeat-alive", 240) ? nil : "not running or stale"),
-        Check(name: "Event recovery", problem: permission == false ? "permission unavailable" : nil)
+        Check(name: .sampler, state: main.0 == 0 ? .ok : .notLoaded),
+        Check(name: .samples, state: marker("last-success", 720) ? .ok : .stale),
+        helper(.probe, ui, "ui-alive"),
+        helper(.heartbeat, heartbeat, "heartbeat-alive"),
+        Check(name: .recovery, state: permission.map { $0 ? .ok : .noPermission } ?? .off)
     ]
 }
 
@@ -87,9 +96,10 @@ func selfTest() {
     expect(restartEnabled("\tPERFWATCH_RESTART_EVENTS => 1\n"), "enabled environment")
     expect(!restartEnabled("PERFWATCH_RESTART_EVENTS => 0\n"), "disabled environment")
     expect(isRunning(" state = running\n") && !isRunning(" state = waiting\n"), "agent state")
-    let log = "date | cpu 60% idle | mem 5G used | pressure 0 | disk 1\nnoise\ndate | cpu 40% idle | mem 6G used | pressure 1 | disk 1\n"
-    expect(sampleSummary(log) == "CPU 40% idle, memory 6G used", "latest sample")
-    expect(sampleSummary("empty") == "CPU and memory unavailable", "missing sample")
+    Catalog.missing = { fputs("FAIL: missing text \($0)\n", stderr); exit(1) }
+    let catalogs = Language.allCases.map(Catalog.init)
+    let gaps = StringTests.problems(catalogs[0].entries, catalogs[1].entries)
+    expect(gaps.isEmpty, gaps.joined(separator: ", "))
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     do {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -108,8 +118,8 @@ func selfTest() {
         expect(Engine.detect(getpid()) == nil, "only Apple VM processes qualify for engine controls")
         expect(Engine.podman("lab").restartArguments == ["machine","restart","lab"] &&
                Engine.docker.restartArguments.prefix(2) == ["desktop","restart"], "restart only the named local engine")
-        let listed = try Engine.active("\(db.id)|db|paused|demo|postgres\n\(id)|web|exited|demo|web:1")
-        expect(listed == [db], "paused containers remain available for resume")
+        let listed = try Engine.parse("\(db.id)|db|paused|demo|postgres\n\(id)|web|exited|demo|web:1")
+        expect(listed.count == 2 && Engine.active(listed) == [db], "paused containers remain available for resume")
         let config = root.appendingPathComponent("config.plist")
         try PropertyListEncoder().encode(["PROTECTED_CONTAINERS": ["db"]]).write(to: config)
         expect((try? checkProtection(process: "vm", rows: [web,db], target: web, config: config)) == nil, "protected sibling")
@@ -121,9 +131,37 @@ func selfTest() {
             try FileManager.default.setAttributes([.modificationDate: now], ofItemAtPath: url.path)
         }
         let good = checks(state: root, now: now, main: (0, ""), ui: (0, "state = running"), heartbeat: (0, "state = running"), permission: true)
-        expect(good.allSatisfy { $0.problem == nil }, "healthy checks")
+        expect(good.allSatisfy { !$0.failed }, "healthy checks")
         let bad = checks(state: root, now: now.addingTimeInterval(721), main: (1, ""), ui: (0, "state = waiting"), heartbeat: (1, ""), permission: false)
-        expect(bad.allSatisfy { $0.problem != nil }, "unhealthy checks")
+        expect(bad.allSatisfy(\.failed), "unhealthy checks")
+        expect(settle(bad).filter(\.failed).map(\.name) == [.sampler, .probe, .heartbeat, .recovery], "after waking, only old markers are forgiven")
+        expect(command("/bin/sh", ["-c", "printf 'ok\\316'"]).1.hasPrefix("ok"), "a cut letter keeps the output")
+        expect(command("/bin/sh", ["-c", "seq 1 20000; printf last"], keeping: { $0.hasSuffix("9999") || $0 == "last" }).1 == "9999\n19999\nlast\n", "long output is filtered while it arrives")
+        let began = Date()
+        expect(command("/bin/sleep", ["20"], timeout: 0.2).0 != 0 && Date().timeIntervalSince(began) < 5, "time limit")
+        let stubborn = Date()
+        expect(command("/bin/sh", ["-c", "trap '' TERM; while :; do :; done"], timeout: 0.2).0 != 0 && Date().timeIntervalSince(stubborn) < 6, "time limit for a helper that ignores it")
+        // Resume must finish when pf no longer knows the saved token.
+        let stub = root.appendingPathComponent("stub"), rules = root.appendingPathComponent("rules")
+        for folder in [stub, rules] { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
+        for (tool, body) in ["pfctl": "[ \"$1\" != -X ]", "stat": "echo 0"] {
+            let url = stub.appendingPathComponent(tool)
+            try Data("#!/bin/sh\n\(body)\n".utf8).write(to: url)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.path)
+        }
+        let rule = AddressRule("198.51.100.7")!
+        for name in [rule.key, rule.key + ".ref"] { try Data("1".utf8).write(to: rules.appendingPathComponent(name)) }
+        let resume = rule.script(pause: false).replacingOccurrences(of: AddressRule.directory, with: rules.path)
+            .replacingOccurrences(of: "PATH=", with: "PATH='\(stub.path)':")
+        expect(command("/bin/sh", ["-c", resume]).0 == 0, "resume after a firewall reset")
+        let markers = try FileManager.default.contentsOfDirectory(atPath: rules.path)
+        expect(markers.isEmpty, "no stuck pause")
+        // Measured folders count allocated blocks, and missing ones are reported as incomplete.
+        try Data(repeating: 1, count: 300_000).write(to: rules.appendingPathComponent("file"))
+        try FileManager.default.linkItem(at: rules.appendingPathComponent("file"), to: rules.appendingPathComponent("link"))
+        let folder = FolderSize.measure("rules", home: root.path) { false }
+        expect(folder.complete && (300_000..<600_000).contains(folder.bytes), "folder size, with a hard link counted once")
+        expect(!FolderSize.measure("absent", home: root.path) { false }.complete, "missing folder")
     } catch { fputs("FAIL: isolated fixture\n", stderr); exit(1) }
     let timestamp = DateFormatter()
     timestamp.locale = Locale(identifier: "en_US_POSIX")
@@ -132,7 +170,7 @@ func selfTest() {
     let example = Timeline(log: """
     2026-01-01 11:30:00 ALERT old
     2026-01-02 11:30:00 load 1 | cpu 65% idle | mem 4G used | pressure 1 | disk 55 GB free | top: searchpartyd 723989509%, Example App 156.5%
-    2026-01-02 11:31:00 EXTRA idle 42.5% | used 512M | pressure 2 | top: Example App 90.0%
+    2026-01-02 11:31:00 EXTRA idle 42.5% | used 512M | in use 0.5G | pressure 2 | top: Example App 90.0%
     2026-01-02 11:33:00 load malformed
     2026-01-02 11:35:00 UI_STALL 5.5s | top: Example App 56%
     2026-01-02 11:35:00 ALERT The screen froze for 5.5 seconds
@@ -140,23 +178,58 @@ func selfTest() {
     2026-01-02 11:46:00 VERIFY server 1 still-running | idle 1 -> 2
     """, now: date)
     expect(example.samples.count == 2 && example.samples.first?.cpu == 35, "CPU used")
-    expect(example.samples.last?.memory == 0.5 && example.samples.last?.cpu == 57.5, "extra samples")
+    expect(example.samples.last?.memory == 0.5 && example.samples.first?.memory == nil && example.samples.last?.cpu == 57.5, "extra samples, and no memory figure from older lines")
     expect(example.peaks["searchpartyd"] == nil && example.samples.first?.top == "Example App 156.5%", "exclude impossible CPU from chart and hover")
-    expect(example.disk == "55 GB free" && example.peaks["Example App"] == 156.5, "disk and CPU peaks")
-    expect(example.incidents.count == 2 && example.stalls == 1, "event deduplication and date filter")
+    expect(example.peaks["Example App"] == 156.5, "CPU peaks")
+    expect(example.incidents.map(\.kind) == [.monitor, .fixed, .freeze] && example.stalls == 1, "event deduplication and date filter")
     expect(example.verified == 1 && example.unconfirmed == 1, "recovery outcomes")
-    func level(_ cpu: Double, pressure: Int = 1, thermal: String = "Nominal",
-               failures: Int = 0, events: Int = 0, age: TimeInterval = 0) -> Level {
+    let broken = [Check(name: .samples, state: .stale), Check(name: .probe, state: .notLoaded), Check(name: .heartbeat, state: .notRunning)]
+    func cause(_ cpu: Double, pressure: Int = 1, thermal: ProcessInfo.ThermalState = .nominal,
+               failures: Int = 0, events: Int = 0, age: TimeInterval = 0, live: Live? = nil) -> Condition.Cause {
         var timeline = Timeline(log: "", now: date)
-        timeline.samples = [Sample(date: date.addingTimeInterval(-age), cpu: cpu, memory: 8, pressure: pressure, top: "")]
+        timeline.samples = [Sample(date: date.addingTimeInterval(-age), cpu: cpu, memory: 2, pressure: pressure, top: "")]
         timeline.recent = events
-        return Condition(timeline, now: date, thermal: thermal, problems: Array(repeating: "failed", count: failures)).level
+        if events > 0 { timeline.incidents = [Incident(id: 0, date: date, time: "", kind: .freeze, title: Phrase("event.memory"), detail: nil)] }
+        return Condition(timeline, now: date, thermal: thermal, checks: Array(broken.prefix(failures)), live: live).cause
     }
-    expect(level(74.9) == .good && level(75) == .caution && level(90) == .high, "load boundaries")
-    expect(level(5, pressure: 2) == .caution && level(5, pressure: 4) == .critical, "pressure")
-    expect(level(0, thermal: "Critical") == .critical && level(0, failures: 1) == .caution, "health")
-    expect(level(2, events: 3) == .caution && level(99, age: 721) == .caution, "recent and stale")
+    expect(cause(74.9) == .calm && cause(75) == .cpuBusy && cause(90) == .cpuHigh, "load boundaries")
+    expect(cause(5, pressure: 2) == .memoryHigh && cause(5, pressure: 4) == .memoryCritical, "pressure")
+    expect(cause(0, thermal: .critical) == .heatCritical && cause(0, thermal: .serious) == .heatHigh, "heat")
+    expect(cause(0, failures: 1) == .helper && cause(99, age: 721) == .stale && cause(2, events: 3) == .event, "monitor trouble and events")
+    expect(cause(5, pressure: 4, failures: 3) == .memoryCritical, "trouble on the Mac comes first")
+    expect(cause(95, live: Live(cpu: 12, pressure: 1, memory: 2)) == .calm && cause(5, live: Live(cpu: 95, pressure: 1, memory: 2)) == .cpuHigh, "a live reading replaces the sample")
+    let empty = Timeline(log: "", now: date)
+    func early(_ settling: Bool, _ live: Live? = nil) -> Condition.Cause { Condition(empty, now: date, thermal: .nominal, checks: [], live: live, settling: settling).cause }
+    let held = Condition(empty, now: date, thermal: .nominal, checks: [], live: Live(cpu: 95, pressure: 1, memory: 2), shown: 21)
+    expect(held.cause == .cpuHigh && held.evidence.key == "cause.cpuFalling" && held.evidence.text.contains("21"), "a held verdict says that the load is falling")
+    expect(early(true) == .waiting && early(false) == .missing && early(true, Live(cpu: 4, pressure: 1, memory: 2)) == .calm, "start and missing sampler")
     expect(example.recent == 0, "past events expire")
+    let late = """
+    2026-01-01 17:30:00 load 1 | cpu 90% idle | mem 4G used | in use 3.0G | pressure 1 | disk 55 GB free | top: Example 5.0%
+    2026-01-01 23:58:00 load 1 | cpu 65% idle | mem 4G used | in use 3.0G | pressure 1 | disk 55 GB free | top: Example 156.5%
+    2026-01-01 23:59:00 UI_STALL 5.5s | top: Example 56%
+    """
+    func night(_ time: String) -> Date { timestamp.date(from: "2026-01-02 " + time)! }
+    let overnight = Timeline(log: late, now: night("00:01:00"))
+    expect(overnight.recent == 1 && overnight.latest?.cpu == 35 && overnight.samples.isEmpty && overnight.stalls == 0, "status carries over midnight")
+    expect(overnight.evening.count == 1, "only six hours of the evening")
+    let turned = Timeline(log: """
+    2026-01-01 23:50:00 EXTRA idle 40% | used 4G | in use 3.0G | pressure 2 | top: Example 5.0%
+    2026-01-01 23:10:00 EXTRA idle 40% | used 4G | in use 3.0G | pressure 2 | top: Example 5.0%
+    """, now: night("00:30:00"))
+    expect(turned.evening.map(\.date) == turned.evening.map(\.date).sorted(), "readings are in order after the clock moves back")
+    _ = DateInterval(start: night("00:30:00").addingTimeInterval(-21600), end: night("00:30:00")).spans(turned.evening) { $0.pressure >= 2 }
+    let small = Timeline(log: late, now: night("00:20:00"))
+    expect(small.incidents.isEmpty && small.evening.count == 1, "the evening stays on the chart")
+    expect(Condition(small, now: night("00:20:00"), thermal: .nominal, checks: []).cause == .stale, "an old evening is not the current state")
+    let zone = NSTimeZone.default
+    NSTimeZone.default = TimeZone(identifier: "Europe/Athens")!
+    // 00:25 UTC is 03:25 for the first time. The clocks go back at 01:00 UTC.
+    let twice = Timeline(log: "2026-10-25 03:20:00 EXTRA idle 42.5% | used 512M | pressure 1 | top: Example 9.0%", now: Date(timeIntervalSince1970: 1_792_887_900))
+    NSTimeZone.default = zone
+    expect(twice.samples.count == 1, "samples in the repeated hour")
+    let odd = Timeline(log: "2026-01-02 11:50:00 ALERT Stopped Clock (PID 7) has used 95% CPU for about 15 minutes | alert.cpu | name=Stopped Clock | pid=7 | cpu=95% | minutes=15\n2026-01-02 11:51:00 ALERT a | alert.report | b has used 9% CPU | alert.cpu | name=a   b | pid=8 | cpu=95% | minutes=15", now: date)
+    expect(odd.incidents.map(\.kind) == [.cpu, .cpu], "odd process names keep their alerts")
     let growthLog = """
     2026-01-02 11:51:00 GROWTH 501 Example +696 MiB RSS across 3 increases
     2026-01-02 11:53:00 GROWTH 502 Example 2 +519 MiB RSS across 3 increases
@@ -166,23 +239,101 @@ func selfTest() {
     """
     let growth = Timeline(log: growthLog, now: date)
     expect(growth.attentionCount == 3 && growth.growth[501]?.increase == 918 && growth.growth[501]?.count == 2, "group rolling increases by process")
-    expect(Condition(growth, now: date, thermal: "Nominal", problems: []).level == .caution, "growth alone is not critical")
+    expect(Condition(growth, now: date, thermal: .nominal, checks: []).level == .caution, "growth alone is not critical")
+    let secret = DashboardData()
+    secret.now = date
+    secret.timeline = Timeline(log: "2026-01-02 11:55:00 GROWTH 501 SecretClient +918 MiB RSS across 4 increases\n2026-01-02 11:58:00 ALERT x | alert.cpu | name=SecretClient | pid=501 | cpu=90% | minutes=15\n2026-01-02 11:59:00 EXTRA idle 78% | used 1G | pressure 1", now: date)
+    expect(secret.condition.headline.text.contains("SecretClient") && !secret.summary.contains("SecretClient"), "the summary names no app")
+    for language in Language.allCases {
+        Catalog.current = Catalog(language)
+        // Every state, check and event must have its words in both languages.
+        for check in Check.Name.allCases { for state in [Check.State.ok, .stale] { _ = Check(name: check, state: state).phrase.text } }
+        _ = Check(name: .recovery, state: .off).phrase.text
+        for level in Level.allCases { _ = L("level.\(level)") }
+        for tab in Tab.allCases { _ = tab.title }
+        let all: [Condition] = [(99.0, 4, 0, 0.0), (99, 1, 0, 0), (5, 2, 0, 0), (80, 1, 0, 0), (5, 1, 1, 0), (5, 1, 3, 0), (5, 1, 0, 800), (5, 1, 0, 0)].map { cpu, pressure, failures, age in
+            var timeline = Timeline(log: "", now: date)
+            timeline.samples = [Sample(date: date.addingTimeInterval(-age), cpu: cpu, memory: 2, pressure: pressure, top: "")]
+            return Condition(timeline, now: date, thermal: .nominal, checks: Array(broken.prefix(failures)))
+        } + [Condition(empty, now: date, thermal: .critical, checks: []), Condition(empty, now: date, thermal: .serious, checks: []),
+             Condition(empty, now: date, thermal: .nominal, checks: []), Condition(empty, now: date, thermal: .nominal, checks: [], settling: true), Condition(growth, now: date, thermal: .nominal, checks: [])]
+        for condition in all { _ = (condition.headline.text, condition.evidence.text, condition.advice?.text) }
+        for state in [ProcessInfo.ThermalState.nominal, .fair, .serious, .critical] { _ = (L("heat.\(heat(state))"), L("heat.\(heat(state)).meaning")) }
+        for event in example.incidents + secret.timeline.incidents { _ = (event.title.text, event.detail?.text) }
+        for (copies, after) in [(1, nil), (0, nil), (0, 20.0)] as [(Int, Double?)] { _ = AppFeed.outcome("Example", copies: copies, before: 90, after: after).text }
+    }
+    Catalog.current = Catalog(.en)
     var card = growth.growth[501]!
     card.resident = 1024
-    card.change = 0
-    expect(card.advice(pressure: 1).contains("stable"), "stable memory")
-    card.change = 50
-    expect(card.advice(pressure: 2).contains("under pressure") && card.advice(pressure: nil).contains("unavailable"), "pressure and stale data")
-    card.change = -10
-    expect(card.advice(pressure: 1).contains("falling"), "falling memory")
+    func advice(_ change: Int?, _ pressure: Int?) -> Phrase { card.change = change; return card.advice(pressure: pressure) }
+    expect(Set([advice(0, 1), advice(50, 1), advice(-10, 1), advice(nil, 1), advice(50, 2), advice(0, 2), advice(0, nil)]).count == 7, "growth advice differs by situation")
     let later = Timeline(log: growthLog, now: date.addingTimeInterval(601))
     expect(later.attentionCount == 0 && later.growth.count == 3, "history remains after attention expires")
-    expect(level(2, failures: 3) == .critical, "multiple active failures")
+    expect(AppUsage.owner("/Applications/Example.app/Contents/Frameworks/Helper.app/Contents/MacOS/Helper").name == "Example", "helpers belong to their app")
+    expect(AppUsage.owner("/Users/me/.local/share/tool/versions/2.1.3").name == "tool" && AppUsage.owner("/opt/bin/node").name == "node", "tool names")
+    let sampler = AppSampler()
+    expect(!sampler.read().rated, "first reading has no rates")
+    Thread.sleep(forTimeInterval: 1.1)  // the kernel refreshes its CPU counters about once a second
+    expect(sampler.read().live.map { (0...100).contains($0.cpu) && $0.pressure > 0 && $0.memory! > 1 && $0.memory! <= Double(ProcessInfo.processInfo.physicalMemory) / 1_073_741_824 } == true, "live reading of the whole Mac")
+    let own = AppUsage.owner(CommandLine.arguments[0]).name
+    expect(sampler.read().apps.contains { $0.name == own && $0.memory > 1_000_000 }, "own process is measured")
+    expect(installed("/System/Volumes/Preboot/Cryptexes/App/System/Applications/Safari.app") && !installed("/System/Library/CoreServices/Finder.app"), "where ordinary apps live")
+    let feed2 = AppFeed()
+    func apps(_ names: [(String, Double)]) -> AppSampler.Reading {
+        AppSampler.Reading(apps: names.map { var app = AppUsage(id: $0.0, name: $0.0); app.cpu = $0.1; return app }, rated: true, live: nil)
+    }
+    feed2.accept(apps([("a", 5), ("b", 9)]), running: [])
+    expect(feed2.apps.map(\.id) == ["b", "a"] && feed2.leaders.count == 2, "busiest first")
+    func burst(_ cpu: Double) -> AppSampler.Reading { AppSampler.Reading(apps: [], rated: true, live: Live(cpu: cpu, pressure: 1, memory: 2)) }
+    let calm = AppFeed()
+    for _ in 0..<4 { calm.accept(burst(10), running: []) }
+    for _ in 0..<3 { calm.accept(burst(100), running: []) }
+    expect(calm.steady!.cpu < 75 && calm.live!.cpu == 100, "a short burst keeps the verdict, while the figure is current")
+    let opening = AppFeed()
+    for cpu in [100.0, 10] { opening.accept(burst(cpu), running: []) }
+    expect(opening.steady!.cpu < 75, "the work of opening the panel is not a verdict")
+    for _ in 0..<8 { calm.accept(burst(100), running: []) }
+    expect(calm.steady!.cpu == 100, "a lasting load changes it")
+    feed2.accept(AppSampler.Reading(apps: [AppUsage(id: "a", name: "a")], rated: false, live: nil), running: [])
+    expect(feed2.apps.isEmpty && feed2.leaders.isEmpty, "no order before there are rates")
+    feed2.accept(apps([("a", 5), ("b", 9)]), running: [])
+    feed2.ask(feed2.apps[0], urgent: true)
+    expect(feed2.holdsUrgent, "the question keeps its list in place")
+    feed2.pending = nil
+    feed2.hovering = true
+    feed2.accept(apps([("a", 50), ("b", 9), ("c", 70)]), running: [])
+    expect(feed2.apps.map(\.id) == ["b", "a", "c"], "rows hold still under the pointer")
+    feed2.focus = .memory
+    expect(feed2.leaders.map(\.id) == ["b", "a", "c"], "the leaders hold still when the state changes")
+    feed2.focus = .cpu
+    feed2.pending = "a"
+    feed2.sort = .memory
+    expect(feed2.pending == nil, "sorting closes an open question")
+    feed2.sort = .cpu
+    feed2.hovering = false
+    feed2.pending = "b"
+    feed2.accept(apps([("a", 50), ("c", 70)]), running: [])
+    expect(feed2.pending == nil && feed2.apps.map(\.id) == ["c", "a"], "a question about an app that has gone is dropped")
+    expect(Battery(["CurrentCapacity": 4500, "MaxCapacity": 6000])?.charge == 75 && Battery(["CurrentCapacity": 84, "MaxCapacity": 100])?.charge == 84 && Battery([:]) == nil, "battery charge")
+    Catalog.current = Catalog(.el)
+    expect(disk(186_140_000_000) == "186 GB" && disk(41_300_000_000) == "41,3 GB" && amount(6.4 * 1_073_741_824) == "6,4 GB", "figures are rounded in the chosen language")
+    Catalog.current = Catalog(.en)
+    expect(explanation("mds_stores") != nil && explanation("com.apple.Virtua") != nil && explanation("node") == nil && explanation("com") == nil, "helper explanations")
+    let awake = SleepBlocker.blockers([["AssertType": "PreventUserIdleSystemSleep", "Process Name": "powerd"],
+        ["AssertType": "PreventSystemSleep", "Process Name": "caffeinate", "AssertStartWhen": date],
+        ["AssertType": "PreventUserIdleSystemSleep", "Process Name": "caffeinate", "AssertStartWhen": now],
+        ["AssertType": "UserIsActive", "Process Name": "WindowServer"]])
+    expect(awake == [SleepBlocker(name: "caffeinate", since: now)], "sleep blockers")
+    expect(Plot.split([0, 0.1, 0.5, 0.55].map { CGPoint(x: $0, y: 0) }, gap: 0.2).map(\.count) == [2, 2], "gaps stay blank")
+    expect(NetworkView.scale(282_800) == 500_000 && NetworkView.scale(0) == 1000 && NetworkView.scale(1_000_000) == 1_000_000, "round scale")
     let meter = MeterView(frame: NSRect(x: 0, y: 0, width: 28, height: 22))
+    func moving() -> Bool { meter.bars.contains { $0.animation(forKey: "pulse") != nil } }
     meter.display(.good, animate: true)
-    expect(meter.bars.count == 5 && meter.bars.allSatisfy { $0.animation(forKey: "pulse") != nil }, "animated bars")
-    meter.display(.caution, animate: false)
-    expect(meter.bars.allSatisfy { $0.animation(forKey: "pulse") == nil }, "reduce motion")
+    expect(meter.bars.count == 5 && !moving(), "the icon appears without motion")
+    meter.display(.caution, animate: true)
+    expect(moving() && meter.bars.allSatisfy { ($0.animation(forKey: "pulse")?.repeatCount ?? 2) == 2 }, "a change of state moves once")
+    meter.display(.high, animate: false)
+    expect(!moving(), "reduce motion")
     let countries = CountryIndex(v4: Data([1,0,0,0,1,0,0,255,65,85, 2,0,0,0,2,0,0,1,71,66]),
                                  v6: Data([32,1] + Array(repeating: 0, count: 14) + [32,1] + Array(repeating: 255, count: 14) + [68,69]))
     expect(countries.code("1.0.0.0") == "AU" && countries.code("1.0.0.255") == "AU", "country boundaries")
@@ -201,6 +352,7 @@ func selfTest() {
     bad.123,,,invalid,0,
     """)
     expect(connections.count == 2 && connections["Example, Inc.123"]?.peers.count == 1, "app grouping")
+    expect(NetworkApp.parse("Ημερολ\u{FFFD}.77,,,1,2,")["Ημερολ\u{FFFD}.77"]?.name == "Ημερολ", "cut Greek name")
     expect(connections["Example.456"]?.peers.first?.address == "2001:db8::1", "IPv6 and UDP")
     let feed = NetworkFeed()
     feed.accept(connections, details: true, now: date)
@@ -237,6 +389,7 @@ func selfTest() {
     store.record(traffic(5020), now: midnight)
     store.record(traffic(5025), now: midnight.addingTimeInterval(5))
     store.record(traffic(5030), now: midnight.addingTimeInterval(15))
+    store.flush()
     let today = store.summary(.today, ips: false, now: date)
     expect(today.totals["Browser"]?.received == 20 && today.totals["Browser"]?.sent == 20, "combine processes")
     expect(store.summary(.yesterday, ips: true, now: date).totals["198.51.100.2"]?.total == 20, "midnight and multiple ports")
@@ -285,7 +438,6 @@ func selfTest() {
 final class MeterView: NSView {
     let bars = (0..<5).map { _ in CALayer() }
     private var current: Level?
-    private var animated = false
 
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
@@ -296,29 +448,33 @@ final class MeterView: NSView {
         }
     }
 
+    // Each level has its own shape, because colour alone is not visible to everyone.
+    private func heights(_ level: Level) -> [CGFloat] { level.bars.map { $0 * 17 } }
+
     func display(_ level: Level, animate: Bool) {
-        guard current != level || animate != animated else { return }
+        guard current != level else { return }
+        let changed = current != nil
         current = level
-        animated = animate
         wantsLayer = true
         CATransaction.begin()
-        CATransaction.setDisableActions(true)
+        CATransaction.setDisableActions(!animate)
         for (index, bar) in bars.enumerated() {
             if bar.superlayer == nil { layer?.addSublayer(bar) }
-            bar.bounds = CGRect(x: 0, y: 0, width: 3.5, height: [7, 12, 16, 12, 7][index])
+            bar.bounds = CGRect(x: 0, y: 0, width: 3.5, height: heights(level)[index])
             bar.cornerRadius = 1.75
             bar.borderWidth = 0.5
             bar.borderColor = NSColor.black.withAlphaComponent(0.38).cgColor
             bar.backgroundColor = level.color.cgColor
+            // The shape is the message, so it stays still. One wave marks a change of state.
             bar.removeAnimation(forKey: "pulse")
-            if animate {
+            if animate && changed {
                 let pulse = CABasicAnimation(keyPath: "transform.scale.y")
-                pulse.fromValue = 0.48
-                pulse.toValue = 1.0
+                pulse.fromValue = 1.0
+                pulse.toValue = 0.4
                 pulse.autoreverses = true
-                pulse.duration = 1.2
-                pulse.timeOffset = Double(index) * 0.44
-                pulse.repeatCount = .infinity
+                pulse.duration = 0.3
+                pulse.beginTime = CACurrentMediaTime() + Double(index) * 0.08
+                pulse.repeatCount = 2
                 pulse.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
                 bar.add(pulse, forKey: "pulse")
             }
@@ -329,38 +485,41 @@ final class MeterView: NSView {
 }
 
 final class MenuController: NSObject, NSPopoverDelegate {
-    func popoverDidShow(_ notification: Notification) {
-        data.isOpen = true
-        if data.tab == 3 { data.network.watch(true) }
-    }
+    // Before the first frame, so the panel never shows the old tab and then jumps.
+    func popoverWillShow(_ notification: Notification) { data.isOpen = true }
 
-    func popoverDidClose(_ notification: Notification) {
-        data.isOpen = false
-        if data.tab == 3 { data.network.watch(false) }
-    }
+    func popoverDidClose(_ notification: Notification) { data.isOpen = false }
 
     let status = NSStatusBar.system.statusItem(withLength: 28)
-    let state = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/perfwatch")
+    let state = Updater.state
     let log = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/perfwatch.log")
     let label: String
-    var previous: [String: String] = [:]
+    var previous = [Check.Name: Check.State]()
     var initialized = false
     var busy = false
     var timer: Timer?
     let data = DashboardData()
     let popover = NSPopover()
     let meter = MeterView(frame: .zero)
+    private struct LogStamp: Equatable { let size: Int?, date: Date?, day: Date, language: Language }
+    private var parsed: (stamp: LogStamp, timeline: Timeline)?
+    private var awake = Date()
+    private var asleep = false
+    private var observers = [NSObjectProtocol]()
+    private var termination: DispatchSourceSignal?
+    private var language: AnyCancellable?
 
     func updateIcon() {
         let condition = data.condition
-        let description = "Perfwatch · \(condition.level.rawValue) · \(condition.reason)"
+        let description = L("status.description", ["level": .text(L("level.\(condition.level)")), "reason": .text(condition.headline.text)])
         status.button?.toolTip = description
         status.button?.setAccessibilityLabel(description)
-        meter.display(condition.level, animate: !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
+        meter.display(condition.level, animate: !asleep && !ProcessInfo.processInfo.isLowPowerModeEnabled
+                      && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
     }
 
     func sizeDashboard(available: NSSize) {
-        let size = NSSize(width: min(448, available.width - 20), height: min(638, available.height - 28))
+        let size = NSSize(width: min(480, available.width - 20), height: min(638, available.height - 28))
         popover.contentViewController?.preferredContentSize = size
         popover.contentViewController?.view.setFrameSize(size)
         popover.contentSize = size
@@ -369,12 +528,10 @@ final class MenuController: NSObject, NSPopoverDelegate {
     @objc func toggle() {
         guard let button = status.button else { return }
         if popover.isShown { popover.performClose(nil); return }
-        data.cursor = nil
+        data.scrub.date = nil
         data.error = nil
         refresh()
-        if let screen = button.window?.screen ?? NSScreen.main {
-            sizeDashboard(available: screen.visibleFrame.size)
-        }
+        sizeDashboard(available: (button.window?.screen ?? NSScreen.main)?.visibleFrame.size ?? NSSize(width: 800, height: 720))
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
         popover.contentViewController?.view.window?.makeKey()
     }
@@ -387,10 +544,17 @@ final class MenuController: NSObject, NSPopoverDelegate {
         default: url = state.appendingPathComponent(key)
         }
         if NSWorkspace.shared.open(url) { popover.performClose(nil) }
-        else { data.error = "Could not open \(url.lastPathComponent)." }
+        else { data.error = Phrase("action.openFailed", ["name": .text(url.lastPathComponent)]) }
     }
 
     init(label: String) { self.label = label; super.init() }
+
+    private func observe(_ center: NotificationCenter, _ name: Notification.Name, _ action: @escaping (MenuController) -> Void) {
+        observers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+            if let self { action(self) }
+        })
+    }
+
     func start() {
         if let button = status.button {
             button.title = ""
@@ -404,22 +568,49 @@ final class MenuController: NSObject, NSPopoverDelegate {
         data.refresh = { [weak self] in self?.refresh() }
         data.open = { [weak self] key in self?.open(key) }
         popover.delegate = self
+        popover.behavior = .transient
+        // Keep one view for the life of the app. Creating one per opening leaked about 5 MB each time.
+        let host = NSHostingController(rootView: Root { [data] in Dashboard(data: data) })
+        host.sizingOptions = []
+        popover.contentViewController = host
         data.network.usage = UsageStore(folder: state.appendingPathComponent("network-usage"))
         data.network.watch(false)
         data.updates.start()
-        popover.behavior = .transient
-        let host = NSHostingController(rootView: Dashboard(data: data))
-        host.sizingOptions = []
-        popover.contentViewController = host
-        sizeDashboard(available: NSScreen.main?.visibleFrame.size ?? NSSize(width: 800, height: 720))
+
+        let workspace = NSWorkspace.shared.notificationCenter
+        observe(workspace, NSWorkspace.accessibilityDisplayOptionsDidChangeNotification) { $0.updateIcon() }
+        observe(.default, .NSProcessInfoPowerStateDidChange) { $0.updateIcon() }
+        observe(workspace, NSWorkspace.screensDidSleepNotification) { $0.asleep = true; $0.updateIcon() }
+        observe(workspace, NSWorkspace.screensDidWakeNotification) { $0.asleep = false; $0.updateIcon() }
+        observe(workspace, NSWorkspace.didWakeNotification) { $0.awake = Date(); $0.refresh() }
+
+        // launchd stops the menu with SIGTERM. Save the last minutes of network history first.
+        // An empty handler, unlike SIG_IGN, is not inherited by the helpers we start.
+        signal(SIGTERM) { _ in }
+        termination = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
+        termination?.setEventHandler { [data] in data.network.usage?.flush(); exit(0) }
+        termination?.resume()
+
+        // Names and event texts are made while reading the log, so read it again in the new language.
+        language = LanguageSetting.shared.$language.dropFirst().receive(on: DispatchQueue.main).sink { [weak self] _ in
+            NSApp.mainMenu = editMenu()
+            self?.parsed = nil
+            self?.updateIcon()
+            self?.refresh()
+        }
+
         refresh()
         timer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in self?.refresh() }
+        timer?.tolerance = 5
     }
+
     func refresh() {
         guard !busy else { return }
         busy = true
         data.refreshing = true
-        let state = self.state, log = self.log, label = self.label
+        data.mac.read()
+        let state = self.state, log = self.log, label = self.label, parsed = self.parsed
+        let language = LanguageSetting.shared.language
         let previousTimeline = data.timeline
         data.copied = nil
         DispatchQueue.global(qos: .utility).async {
@@ -430,53 +621,74 @@ final class MenuController: NSObject, NSPopoverDelegate {
             let permission: Bool? = main.0 == 0 && restartEnabled(main.1) ? command("/usr/bin/sudo", ["-n", "-l", "/usr/bin/killall", "fseventsd"]).0 == 0 : nil
             let results = checks(state: state, now: Date(), main: main, ui: ui, heartbeat: heartbeat, permission: permission)
             let now = Date()
-            let text = (try? String(contentsOf: log, encoding: .utf8)) ?? tail(log)
-            var readings = Timeline(log: text, now: now)
-            readings.measureGrowth(previous: previousTimeline)
-            let timeline = readings
+            // The log changes every few minutes, so most checks can reuse the last reading.
+            let file = try? FileManager.default.attributesOfItem(atPath: log.path)
+            let stamp = LogStamp(size: file?[.size] as? Int, date: file?[.modificationDate] as? Date, day: Calendar.current.startOfDay(for: now), language: language)
+            let reading: (stamp: LogStamp, timeline: Timeline)
+            if let parsed, parsed.stamp == stamp { reading = parsed }
+            else {
+                let text = (try? Data(contentsOf: log)).map { String(decoding: $0, as: UTF8.self) } ?? ""
+                reading = (stamp, Timeline(log: text, now: now))
+            }
+            var timeline = reading.timeline
+            timeline.age(to: now)
+            timeline.measureGrowth(previous: previousTimeline)
+            let current = timeline
             DispatchQueue.main.async {
+                // The language may have changed while the log was being read.
+                guard language == LanguageSetting.shared.language else { self.busy = false; self.refresh(); return }
+                self.parsed = reading
                 self.data.now = now
-                self.data.timeline = timeline
-                self.show(results, summary: sampleSummary(text), recovery: permission)
+                self.data.settling = (0..<180).contains(now.timeIntervalSince(self.awake))
+                self.data.timeline = current
+                self.data.prunePanels()
+                self.show(self.data.settling ? settle(results) : results)
             }
         }
     }
-    func show(_ results: [Check], summary: String, recovery: Bool?) {
+
+    func show(_ results: [Check]) {
         busy = false
-        let problems = results.filter { $0.problem != nil }
         data.refreshing = false
-        data.problems = problems.map { "\($0.name) · \($0.problem ?? "")" }
-        var health = [problems.isEmpty ? "Health: OK" : "Health: attention needed"]
-        let thermal: String
-        switch ProcessInfo.processInfo.thermalState {
-        case .nominal: thermal = "Nominal"
-        case .fair: thermal = "Fair"
-        case .serious: thermal = "Serious"
-        case .critical: thermal = "Critical"
-        @unknown default: thermal = "Unknown"
-        }
-        data.thermal = thermal
+        data.checks = results
+        data.thermal = ProcessInfo.processInfo.thermalState
         updateIcon()
-        health += ["Thermal: \(thermal)", summary]
-        for check in results {
-            let value = check.problem ?? (check.name == "Event recovery" && recovery == nil ? "disabled or unknown" : "OK")
-            health.append("\(check.name): \(value)")
-            if initialized, let old = previous[check.name], old != value {
-                let message = "\(check.name): \(value)"
+        // Just after waking, a marker that is only old says nothing yet. Keep the earlier state until it does.
+        if !data.settling {
+            for check in results where initialized && previous[check.name] != nil && previous[check.name] != check.state {
+                let text = check.phrase.text
                 DispatchQueue.global(qos: .utility).async {
-                    _ = command("/usr/bin/osascript", ["-e", "display notification \"\(message)\" with title \"Perfwatch\""])
+                    _ = command("/usr/bin/osascript", ["-e", "on run argv", "-e", "display notification (item 1 of argv) with title \"Perfwatch\"", "-e", "end run", "--", text])
                 }
             }
-            previous[check.name] = value
+            previous = Dictionary(uniqueKeysWithValues: results.map { ($0.name, $0.state) })
+            initialized = true
         }
-        initialized = true
-        data.checks = Array(health.dropFirst(3))
-        health.append("Indicator: \(data.condition.level.rawValue) · \(data.condition.reason)")
+        let condition = data.condition
+        let health = [L("status.description", ["level": .text(L("level.\(condition.level)")), "reason": .text(condition.headline.text)]), condition.evidence.text]
+            + [condition.advice?.text].compactMap { $0 } + results.map(\.phrase.text)
         try? (health.joined(separator: "\n") + "\n").write(to: state.appendingPathComponent("health.txt"), atomically: true, encoding: .utf8)
     }
 }
 
-@main struct MenuApp {
+// A menu bar app has no main menu, and without one ⌘C, ⌘V and ⌘A do nothing in text fields.
+func editMenu() -> NSMenu {
+    let edit = NSMenu(title: L("edit.menu"))
+    edit.addItem(withTitle: L("edit.cut"), action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+    edit.addItem(withTitle: L("edit.copy"), action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+    edit.addItem(withTitle: L("edit.paste"), action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+    edit.addItem(withTitle: L("edit.selectAll"), action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+    let item = NSMenuItem(title: L("edit.menu"), action: nil, keyEquivalent: "")
+    item.submenu = edit
+    let menu = NSMenu()
+    menu.addItem(item)
+    return menu
+}
+
+#if !PREVIEW
+@main
+#endif
+struct MenuApp {
     static func main() {
         if CommandLine.arguments.count == 2 && CommandLine.arguments[1] == "--test" {
             selfTest()
@@ -492,8 +704,10 @@ final class MenuController: NSObject, NSPopoverDelegate {
             } catch { fputs(error.localizedDescription + "\n", stderr); exit(1) }
         } else if CommandLine.arguments.count == 2 && !CommandLine.arguments[1].isEmpty && !CommandLine.arguments[1].hasPrefix("-") {
             umask(0o077)
+            LanguageSetting.start()  // before the first word is shown
             let app = NSApplication.shared
             app.setActivationPolicy(.accessory)
+            app.mainMenu = editMenu()
             let controller = MenuController(label: CommandLine.arguments[1])
             controller.start()
             app.run()

@@ -10,44 +10,45 @@
   &nbsp; · &nbsp; <a href="#automatic-recovery">Recovery settings</a>
 </p>
 
-**What was your Mac doing when it slowed down?** Perfwatch records CPU, memory pressure and screen freezes while you work. Click the coloured bars to see which processes were busy, check whether a problem is still happening and decide what to do next.
+**What is slowing your Mac down, and what can you do about it?** Perfwatch watches CPU, memory pressure, heat and screen freezes while you work. Click the coloured bars to read the answer in one sentence, see which apps are behind it and quit them from the same place. In Greek and English.
 
 <p align="center">
-  <a href="docs/images/overview.png"><img src="docs/images/overview.png" width="32%" alt="Overview showing a CPU spike, memory usage and the busiest processes"></a>
-  <a href="docs/images/network.png"><img src="docs/images/network.png" width="32%" alt="Live network traffic and connected apps in dark mode"></a>
-  <a href="docs/images/issues.png"><img src="docs/images/issues.png" width="32%" alt="Issues showing a memory increase, a screen freeze and suggested action"></a>
+  <a href="docs/images/overview.png"><img src="docs/images/overview.png" width="32%" alt="Overview saying the Mac is working very hard, with the busiest apps and a Quit button"></a>
+  <a href="docs/images/today.png"><img src="docs/images/today.png" width="32%" alt="Today showing a strip of the whole day with load, freezes and a growing app"></a>
+  <a href="docs/images/network.png"><img src="docs/images/network.png" width="32%" alt="Live network speeds and connected apps in dark mode"></a>
 </p>
 
-<p align="center"><sub>Overview · Live network · Issues — click a screenshot to enlarge. All readings are examples.</sub></p>
+<p align="center"><sub>Overview · Today · Live network — click a screenshot to enlarge. All readings are examples.</sub></p>
 
 | When you notice… | Open… |
 | --- | --- |
-| 📈 The fans spin up | **Overview** to inspect the CPU graph and see which apps were busy at that moment. |
-| 🟡 The menu icon changes colour | **Issues** for an explanation and a fresh memory check. |
+| 📈 The fans spin up | **Overview** to see which apps are busy now, and quit one if it helps. |
+| 🟡 The menu icon changes | **Overview** for the reason in plain words. |
+| 🕓 A freeze earlier in the day | **Today** and click its mark to see what was busy around it. |
 | 🌐 A large upload | **Network** to compare traffic by app or remote IP over up to 30 days. |
-| ⏸ An unfamiliar connection | **By IP** to see which apps share the address before you pause it. |
-| 🕓 A freeze earlier in the day | **Today** for peak usage, stalls and recovery results. |
+| 🚫 An unfamiliar connection | **By IP** to see which apps share the address before you block it. |
+| 💾 Little space, or a tired battery | **Mac** for storage, large folders, battery health and what keeps it awake. |
 
 Monitoring starts at login. History stays on your Mac. Automatic recovery is off by default. [Network lookups](#network) and [update checks](#automatic-updates) can contact external services.
 
 ## IP filtering
 
-**Which app sent that data?** In the example below, the browser downloaded the most, but Sync Helper uploaded 41 MB. Both used the same address. Pausing it would interrupt both apps and Mail.
+**Which app sent that data?** In the example below, the browser downloaded the most, but Sync Helper uploaded 41 MB. Both used the same address. Blocking it would interrupt both apps and Mail.
 
 <p align="center">
-  <a href="docs/images/ip-list.png"><img src="docs/images/ip-list.png" width="32%" alt="By IP view with country estimates, hostnames and received and sent totals"></a>
-  <a href="docs/images/ip-apps.png"><img src="docs/images/ip-apps.png" width="32%" alt="Traffic for one shared IP broken down by Browser, Sync Helper and Mail"></a>
-  <a href="docs/images/ip-paused.png"><img src="docs/images/ip-paused.png" width="32%" alt="Orange paused IP row and Resume IP button in app history"></a>
+  <a href="docs/images/ip-list.png"><img src="docs/images/ip-list.png" width="32%" alt="By IP view with received and sent totals for each address"></a>
+  <a href="docs/images/ip-apps.png"><img src="docs/images/ip-apps.png" width="32%" alt="Traffic for one shared address broken down by Browser, Sync Helper and Mail"></a>
+  <a href="docs/images/ip-blocked.png"><img src="docs/images/ip-blocked.png" width="32%" alt="A blocked address in orange with an Unblock button"></a>
 </p>
 
-<p align="center"><sub>Find the address · Check who uses it · Resume from the orange row<br>Illustrative traffic and hostnames. The paused state is simulated.</sub></p>
+<p align="center"><sub>Find the address · Check who uses it · Unblock from the orange row<br>Illustrative traffic. The blocked state is simulated.</sub></p>
 
-1. **Find an address.** Open **Network → By IP**, select a period and sort by **Sent** or **Received**. Click an IP to see its apps. To start with an app instead, select its name in **By app** or choose **IP history** in the live view.
-2. **Check the impact.** Choose **View all apps** beside an IP. A shared server can host several unrelated services. A country estimate or reverse DNS name alone cannot tell you whether an address is safe.
-3. **Pause or resume.** Choose **Pause IP**, review the address and approve the macOS administrator prompt. The orange row stays visible even after the connection disappears. Choose **Resume IP** there to remove the rule.
+1. **Find an address.** Open **Network → By IP**, select a period and click **Sent** or **Received** to sort. Click an address to see its apps. To start with an app instead, click its name in **By app**.
+2. **Check the impact.** A shared server can host several unrelated services. A country estimate or server name alone cannot tell you whether an address is safe.
+3. **Block or unblock.** Choose **Block**, read the question in the panel and approve the macOS administrator prompt. The orange row stays visible even after the connection disappears. Choose **Unblock** there to remove the rule.
 
 > [!IMPORTANT]
-> A pause blocks outbound traffic to one IP for **every app and user on this Mac**. Other addresses remain reachable. Rules clear on reboot. **Pause graph** only freezes the chart. [Read how the packet filter works](#inspect-or-pause-an-address).
+> A block stops outbound traffic to one address for **every app and user on this Mac**. Other addresses remain reachable. Rules clear on reboot. **Pause graph** only freezes the chart. [Read how the packet filter works](#inspect-or-block-an-address).
 
 ## <img src="docs/images/icon.png" width="32" alt=""> Download the macOS app
 
@@ -87,39 +88,47 @@ To update an existing clean checkout, open its folder in Terminal and run `git p
 
 ## Open the dashboard
 
-Click the animated bars in the macOS menu bar. The header explains the colour. Reduce Motion keeps the icon still.
+Click the coloured bars in the macOS menu bar. The panel opens with one sentence about your Mac, the reason and, when something is wrong, the apps behind it. The same five bars appear beside the sentence. Each state has its own shape, so you do not need to tell the colours apart.
 
-- Green means the latest checks and load are normal.
-- Yellow flags CPU use of at least 75%, elevated memory or thermal pressure, a failed check, missing or stale data, or a recent incident.
-- Red flags CPU use of at least 90%, critical memory or thermal pressure, or three currently failed monitor checks.
+- **Green, an arch:** everything is running well.
+- **Yellow, rising bars:** worth a look. CPU use of at least 75%, high memory pressure, a hot Mac, an app that keeps using more memory, a recent freeze, or a part of Perfwatch that has stopped.
+- **Orange, all tall:** CPU use of at least 90%.
+- **Red, uneven:** critical memory pressure or heat.
+- **Grey, flat:** Perfwatch has just started or the Mac has just woken.
 
-CPU and memory come from the latest sample. The bars animate between checks. High RAM usage alone is normal when macOS reports low memory pressure.
+Trouble on the Mac comes before trouble in Perfwatch itself. While the panel is open, CPU and memory pressure are read live every three seconds, and the sentence changes only when a new state lasts about 15 seconds. The menu bar icon uses the latest recorded reading. It moves once when the state changes and is still otherwise. High memory use alone is normal when macOS reports low memory pressure.
 
-**Overview** plots CPU and memory as percentages of system capacity. Choose the last hour, six hours or today. The graph starts at midnight at the earliest. Hover to see the nearest reading and busiest processes. Gaps longer than twelve minutes stay blank.
+Reopening the panel within two minutes returns to the same tab. Later it starts with Overview. Use ⌘1 to ⌘5 to change tabs and ⌘R to refresh.
 
-**Issues** counts failed checks and events from the last ten minutes. Memory growth counts once per process. The latest increase replaces earlier readings because they can share a baseline. Growth alone never triggers a red indicator.
+**Overview** shows CPU, memory, heat and storage, each with a link to more detail, and a chart of the last hour, six hours or the day. Freezes and alerts are marked on the chart. Click a mark to open it in Today. Move the pointer over the chart to see what was busy at that time. Times without readings are marked and never joined by a line. Memory is counted like Activity Monitor: apps, wired and compressed memory, without cached files. Readings from before version 1.0.5 counted the cache too, so the chart leaves their memory out.
 
-Use **Check now** to compare a flagged process’s RAM with the previous check. Each card suggests what to do based on the change and the latest memory pressure reading. If pressure is normal and memory has settled, you can leave the process running.
+**Apps** lists the 15 busiest apps right now. Sort by CPU, memory, energy or disk writes. CPU is a share of the whole Mac. Activity Monitor counts 100% for each core, so its numbers are higher. Helper processes count towards their app, and common macOS helpers such as Spotlight have a short explanation. **Quit** appears for ordinary apps in an Applications folder. It asks for confirmation, respects `PROTECTED_PROCESSES` and lets the app save your work. It never forces an app to close. Afterwards Perfwatch shows the CPU load before and after. macOS hides the counters of some system processes here. Power is an estimate from macOS and may be missing on Intel Macs.
 
-Open **Actions** on a live process.
+**Today** tells the story of the day: a strip from midnight to midnight, the peaks, apps that kept using more memory and everything that happened. Click an event to see the closest reading. Failed Perfwatch checks are listed at the end.
 
-- **Inspect** shows the PID, executable and working directory when available. For a recognised local Docker Desktop or Podman VM, it also lists active containers, images and Compose projects. Use **Refresh** to update the list.
-- **Monitor** pins the card and plots up to 60 checks from the current menu session. Perfwatch checks every minute and when you refresh.
-- **Ignore growth alerts** silences growth notifications for this instance of the process. Its readings stay in history. Choose **Restore growth alerts** to undo this, or let the process exit.
-- **Pause** suspends one container. It keeps its RAM and requests may time out. Choose **Resume** to continue.
-- **Restart** can interrupt active work. Restart a single container from the inspection list when possible. Restarting a VM affects every workload inside it, and some may need starting again. For supported Mac apps, save your work first. Perfwatch asks the app to quit and reopens it only after it exits.
+Memory growth counts once per process. The latest increase replaces earlier readings because they can share a baseline. Use **Check again** to compare with the previous check, and **Actions** for more.
 
-Perfwatch asks for confirmation before pausing, resuming or restarting anything. Container controls require the local engine’s CLI. Background processes without a supported restart method still have **Copy PID** for use in Activity Monitor.
+- **Details** shows the process ID, executable and working directory when available. For a recognised local Docker Desktop or Podman VM, it also lists active containers, images and Compose projects.
+- **Keep watching** pins the card and plots up to 60 checks from the current menu session.
+- **Stop alerts until it quits** silences growth notifications for this instance of the process. Its readings stay in history.
+- **Pause** suspends one container. It keeps its memory and requests may time out. Choose **Resume** to continue.
+- **Restart** can interrupt active work. Restarting a VM affects every workload inside it, and some may need starting again. For supported Mac apps, save your work first. Perfwatch asks the app to quit and reopens it only after it exits.
 
-**Today** shows peak usage and recovery results. Individual processes can use multiple cores and exceed 100%.
+Perfwatch asks for confirmation before pausing, resuming or restarting anything. Container controls require the local engine’s CLI.
 
-The refresh button reads the latest data and reruns health checks. It leaves the sampler schedule and recovery counters alone. Open Activity Monitor, the daily report or the log from the bottom row. The ellipsis menu opens history, configuration and health checks.
+**Mac** shows available storage, battery capacity and charge cycles, what keeps the Mac awake, compressed memory, swap and the time since the last restart. **Measure large folders** adds up common cache, package and model folders for at most six seconds each. Incomplete results say “at least”. Perfwatch only opens these folders in Finder and never deletes files.
+
+The **•••** menu changes the language, checks for updates and opens the daily report, log, history, settings and checks. **Copy health summary** copies the macOS version, Mac model, totals and check results for a support request, without app names, folders or addresses.
+
+### Language
+
+Perfwatch starts in Greek. Choose English in the installer or in the **•••** menu. The panel changes at once, and notifications and the daily report follow. The log keeps its neutral English lines, so existing scripts that read it continue to work.
 
 ## Network
 
-Open **Network** to see incoming and outgoing bytes per second. The menu keeps up to one hour of rates in memory, sampling about every five seconds in the background and every second while Live is open. Choose a one-minute, five-minute or one-hour view. **Pause graph** freezes the live display. Usage history continues to accumulate.
+Open **Network** to see incoming and outgoing bytes per second. The menu keeps up to one hour of rates in memory, sampling about every ten seconds in the background and every second while Live is open. Choose the last minute, five minutes or hour. **Pause graph** freezes the live display. Usage history continues to accumulate.
 
-Expand a process to see remote IP addresses, TCP or UDP ports and its process ID. Addresses refresh roughly every five seconds. **Hostnames** is on by default. Visible public addresses trigger background reverse DNS lookups through your system resolver, which can see the queried addresses. Turn off **Hostnames** to stop lookups. Results stay in memory until you leave Network. A reverse name may be unavailable or belong to a shared server. It cannot establish the exact website or URL an app requested.
+Click an app to see remote IP addresses, TCP or UDP ports and its process ID. Addresses refresh roughly every five seconds. **Look up server names** is on by default. Visible public addresses trigger background reverse DNS lookups through your system resolver, which can see the queried addresses. Turn off **Look up server names** to stop lookups. Results stay in memory until you leave Network. A reverse name may be unavailable or belong to a shared server. It cannot establish the exact website or URL an app requested.
 
 Country estimates use a local IPv4 and IPv6 index. Installation and upgrades download the [IP Location DB geo-whois-asn-country ranges](https://github.com/sapics/ip-location-db) (CC0) via jsDelivr. The download sends no monitored addresses. If unavailable, the previous index stays in place. To refresh manually, run `./update-countries` and restart the menu. The country describes the address allocation and can differ from the server location, especially for VPNs and distributed networks.
 
@@ -127,25 +136,25 @@ Perfwatch reads external TCP and UDP counters from macOS `nettop`. Rates are est
 
 ### Usage history
 
-Choose **Network → By app** or **Network → By IP**, then **Today**, **Yesterday**, **7 days** or **30 days**. The longer periods include today. Each row shows received, sent and combined bytes. Filter by name or address to see a subtotal, or sort by either direction. App totals group processes with the same name. The IP view combines all visible connections to each remote address across ports and apps.
+Choose **Network → By app** or **Network → By IP**, then **Today**, **Yesterday**, **7 days** or **30 days**. The longer periods include today. Each row shows received, sent and combined bytes. Click a column heading to sort. Longer lists can be filtered by name or address, with a subtotal. App totals group processes with the same name. The IP view combines all visible connections to each remote address across ports and apps.
 
 History begins with the first sample after installation. The first observation after a restart or a long gap establishes a baseline. Subsequent changes count towards the local day on which they were observed. The first day can be partial. No samples means missing coverage, not zero usage. App and IP totals may differ when macOS does not expose a connection’s address or individual counters. Use these estimates for troubleshooting, not billing.
 
-Perfwatch keeps the current day and 29 previous days in `~/Library/Application Support/perfwatch/network-usage`. Each private file holds the start time, daily totals and the bytes attributed to each executable at each remote IP. It stores no ports or hostnames. Files are saved about every 15 seconds and retained on uninstall. Keep this folder private.
+Perfwatch keeps the current day and 29 previous days in `~/Library/Application Support/perfwatch/network-usage`. Each private file holds the start time, daily totals and the bytes attributed to each executable at each remote IP. It stores no ports or hostnames. Files are saved about every two minutes and when the menu quits, so a crash can lose the last two minutes. They are retained on uninstall. Keep this folder private.
 
-### Inspect or pause an address
+### Inspect or block an address
 
-Click an executable in **By app** or choose **IP history** on a live app to see its remote addresses. Each row combines all ports for that app and IP. A zero means Perfwatch saw the connection but measured no bytes. Use **View all apps** to see which other apps used that address. Missing addresses and traffic from before attribution started appear as **Unattributed**.
+Click an app in **By app** to see its remote addresses. Each row combines all ports for that app and address. A zero means Perfwatch saw the connection but measured no bytes. Missing addresses and traffic from before attribution started appear as **Unattributed**.
 
-Click an IP in **By IP** to see which apps used it in the selected period. Earlier totals without app names appear as **Unattributed**. The copy buttons copy the numeric address or executable filename. When macOS hides the executable path, Perfwatch uses the name reported by nettop.
+Click an address in **By IP** to see which apps used it in the selected period. Right-click a row to copy the numeric address or executable filename. When macOS hides the executable path, Perfwatch uses the name reported by nettop.
 
-**Pause IP** asks for confirmation and macOS administrator approval. It adds an outbound packet filter rule for one address across all apps and users. It can interrupt existing connections and unrelated services sharing that IP. Other addresses remain reachable. It requires the standard macOS packet filter anchor. Perfwatch does not edit the system configuration or change ESET.
+**Block** asks for confirmation and macOS administrator approval. It adds an outbound packet filter rule for one address across all apps and users. It can interrupt existing connections and unrelated services sharing that address. Other addresses remain reachable. It requires the standard macOS packet filter anchor. Perfwatch does not edit the system configuration or change ESET.
 
-Paused addresses appear in orange above the network view. Use **Resume IP** there before uninstalling. Rules are temporary and clear on reboot. The display reflects locally recorded rules. An external firewall reset can invalidate them.
+Blocked addresses appear in orange above the network view. Use **Unblock** there before uninstalling. Rules are temporary and clear on reboot. The display reflects locally recorded rules. An external firewall reset can invalidate them.
 
 ## Read the local log
 
-The sampler wakes once a minute. Normally it takes a full sample every five minutes. High CPU, low idle time, memory pressure, sustained growth or a stall prompt extra observations for about two minutes. These observations never advance restart or idle counters.
+The sampler wakes once a minute. Normally it takes a full sample every five minutes. Low idle time, memory pressure, a stall, or a process that newly shows high CPU or sustained growth prompts extra observations for about two minutes. These observations never advance restart or idle counters.
 
 - `PROCESS` traces busy processes back through their parents. When available, the last directory name helps distinguish projects running the same tool.
 - `GROWTH` flags a rise of at least 512 MiB in resident memory across at least three increases. Up to two flat or falling readings can interrupt growth. A fall over 64 MiB, a return to baseline, a process restart or a gap over twelve minutes resets the trend. Check whether memory falls again after the workload finishes.
@@ -171,9 +180,9 @@ The daily report ranks the five highest CPU peaks and counts appearances among t
 
 ## Configure thresholds and exclusions
 
-Open `config.plist` from the menu. The installed copy lives in `~/Library/Application Support/perfwatch`. See [the defaults](config.example.plist) for the available positive integer thresholds. The sampler reads changes on its next invocation. Upgrade to reload settings in the continuous heartbeat too. Invalid settings suspend recovery and produce a log error.
+Open `config.plist` from the menu. The installed copy lives in `~/Library/Application Support/perfwatch`. See [the defaults](config.example.plist) for the available positive integer thresholds. The sampler reads changes on its next invocation. Upgrade to reload settings in the continuous heartbeat too. With invalid settings, monitoring continues with the defaults, recovery is suspended and the log records an error once a day.
 
-Use exact names in these arrays. A protected child protects the entire development server tree. A protected container protects its Compose group.
+Use exact names in these arrays. A protected child protects the entire development server tree. A protected container protects its Compose group, even while that container is stopped.
 
 - `PROTECTED_PROCESSES` accepts executable names such as `node` or `fseventsd`.
 - `PROTECTED_CONTAINERS` accepts Docker container names.

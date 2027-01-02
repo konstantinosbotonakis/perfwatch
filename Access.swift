@@ -1,6 +1,6 @@
 import SwiftUI
 
-struct AddressRule {
+struct AddressRule: Equatable {
     let ip: String
     let key: String
     let family: String
@@ -55,7 +55,7 @@ struct AddressRule {
             rules=$(pfctl -a "$anchor" -sr)
             test -z "$rules"
             if test -f "$file.ref"; then
-              pfctl -X "$(cat "$file.ref")"
+              pfctl -X "$(cat "$file.ref")" || true  # another tool may have reset pf, and the rule is gone
               rm -f "$file.ref"
             fi
             rm -f "$file"
@@ -90,9 +90,9 @@ struct AddressRule {
         """
     }
 
-    func apply(pause: Bool) -> Bool {
-        let apple = "on run argv\n do shell script (item 1 of argv) with administrator privileges\nend run"
-        return command("/usr/bin/osascript", ["-e", apple, script(pause: pause)]).0 == 0
+    func apply(pause: Bool, prompt: String) -> Bool {
+        let apple = "on run argv\n do shell script (item 1 of argv) with prompt (item 2 of argv) with administrator privileges\nend run"
+        return command("/usr/bin/osascript", ["-e", apple, script(pause: pause), prompt], timeout: nil).0 == 0
     }
 }
 
@@ -102,24 +102,51 @@ struct CopyControl: View {
     let label: String
     var body: some View {
         Button { feed.copy(value) } label: {
-            Image(systemName: feed.copied == value ? "checkmark" : "doc.on.doc")
-        }.buttonStyle(.borderless).help(label).accessibilityLabel(label)
+            Image(systemName: feed.copied == value ? "checkmark" : "doc.on.doc").contentTransition(.symbolEffect(.replace))
+                .frame(width: 24, height: 24).contentShape(Rectangle())
+        }.buttonStyle(RowButtonStyle(outset: 0)).help(label).accessibilityLabel(feed.copied == value ? L("copy.done") : label)
     }
 }
 
+// An address can be on screen more than once, so the question opens where it was asked.
 struct AddressControl: View {
     @ObservedObject var feed: NetworkFeed
     let ip: String
+    let place: String
+    @FocusState private var focused: Bool
 
     var body: some View {
         if let rule = AddressRule(ip) {
-            let paused = feed.blocked.contains(rule.ip)
-            Button {
-                feed.change(rule, pause: !paused)
-            } label: {
-                Label(paused ? "Resume IP" : "Pause IP", systemImage: paused ? "play.fill" : "pause.fill")
-            }.controlSize(.small).disabled(feed.changing != nil)
-                .help("Affects all applications on this Mac. Requires administrator approval.")
+            let blocked = feed.blocked.contains(rule.ip)
+            Button { feed.ask(rule, at: place) } label: {
+                Label(L(blocked ? "address.unblock" : "address.block"), systemImage: blocked ? "checkmark.circle" : "nosign")
+            }.buttonStyle(.bordered).focused($focused).disabled(feed.changing != nil).help(L("address.help"))
+                .onChange(of: feed.question) { old, new in if old?.place == place && new == nil { soon { focused = true } } }  // back to the button that asked
+                .accessibilityLabel(L(blocked ? "address.unblock.label" : "address.block.label", ["ip": .text(rule.ip)]))
+        }
+    }
+}
+
+struct AddressQuestion: View {
+    @ObservedObject var feed: NetworkFeed
+    let place: String
+
+    var body: some View {
+        if let question = feed.question, question.place == place {
+            let blocked = feed.blocked.contains(question.rule.ip)
+            let title = L(blocked ? "address.unblock.ask" : "address.block.ask", ["ip": .text(question.rule.ip)])
+            VStack(alignment: .leading, spacing: Gap.small) {
+                Text(title).fontWeight(.semibold).fixedSize(horizontal: false, vertical: true)
+                Text(L(blocked ? "address.unblock.detail" : "address.block.detail")).fixedSize(horizontal: false, vertical: true)
+                HStack {
+                    Spacer()
+                    CancelButton { feed.question = nil }
+                    Button(L(blocked ? "address.unblock" : "address.block")) { feed.change(question.rule, block: !blocked) }.buttonStyle(.bordered)
+                }
+            }.font(.callout).padding(10).frame(maxWidth: .infinity, alignment: .leading)
+                .background(Level.caution.ink.opacity(0.14), in: RoundedRectangle(cornerRadius: Corner.card))
+                .accessibilityElement(children: .contain)
+                .onAppear { AccessibilityNotification.Announcement(title).post() }
         }
     }
 }

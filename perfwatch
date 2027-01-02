@@ -1,12 +1,29 @@
 #!/bin/zsh -f
 # The scheduled sampler runs every five minutes. Recovery is opt-in.
 umask 077
+# launchd sets no locale, and ps then garbles names that are not ASCII. Decimals keep a dot.
+export LC_CTYPE=UTF-8
 STATE_DIR="$HOME/Library/Application Support/perfwatch"
 LOG_FILE="$HOME/Library/Logs/perfwatch.log"
 RUN_INTERVAL_MIN=5      # regular samples only, never count extra observations
 # Dev server commands: wrangler dev, astro dev, vite, next dev, bun run ... dev.
 DEV_SERVER_PATTERN='(wrangler|wrangler\.js|astro|astro\.mjs|vite|next|nuxt) dev( |$)|bun run .* dev( |$)|/\.bin/vite( |$)'
-DOCKER=${PERFWATCH_DOCKER_BIN:-/usr/local/bin/docker}
+DOCKER_BIN=${PERFWATCH_DOCKER_BIN:-/usr/local/bin/docker}
+# A hung helper must not block sampling. The alarm survives exec and ends the command.
+limit() { /usr/bin/perl -e 'alarm shift; exec @ARGV or exit 127' "$@" }
+# A sample can look up several processes. They share one deadline, so the waits cannot add up.
+deadline=0
+lsof() {
+  local left=10
+  (( deadline && deadline - SECONDS < left )) && left=$(( deadline - SECONDS ))
+  (( left > 0 )) && limit $left lsof "$@"
+}
+docker_cli() {
+  local seconds=20
+  [[ $1 == stop ]] && seconds=120
+  limit $seconds "$DOCKER_BIN" "$@"
+}
+DOCKER=docker_cli
 probe="${0:A:h}/perfwatch-uiprobe"
 source "${0:A:h}/Recovery.zsh" || exit 1
 zmodload zsh/system || exit 1
@@ -21,11 +38,28 @@ log() {
   zsystem flock -u $fd
 }
 
-typeset -A protected_process protected_container protected_project
-config=$("$probe" config "${0:A:h}/config.example.plist" "$STATE_DIR/config.plist") || {
-  log "ERROR invalid config.plist, automatic actions suspended"
-  exit 1
+# Replace state files in one step. A full disk must not leave an empty number behind.
+put() { print -r -- "$2" > "$1.tmp" && mv -f "$1.tmp" "$1" }
+# Prints the number in a state file, or 0 when it is missing or damaged.
+number() {
+  local value=''
+  [[ -f $1 ]] && value=$(<"$1")
+  [[ $value == <-> ]] || value=0
+  print -r -- $value
 }
+
+typeset -A protected_process protected_container protected_project
+defaults="${0:A:h}/config.example.plist"
+if ! config=$("$probe" config "$defaults" "$STATE_DIR/config.plist"); then
+  config=$("$probe" config "$defaults" "$defaults") || { log "ERROR default settings unavailable | failure.defaults"; exit 1 }
+  # Exclusions are unknown, so keep monitoring but take no action. Log this once a day.
+  unset PERFWATCH_RESTART_EVENTS PERFWATCH_STOP_DEV PERFWATCH_STOP_DOCKER
+  today=$(date +%F)
+  if [[ ! -f $STATE_DIR/config-error || $(<"$STATE_DIR/config-error") != $today ]]; then
+    put "$STATE_DIR/config-error" $today
+    log "ERROR invalid config.plist, using defaults with automatic actions suspended | failure.config"
+  fi
+fi
 while IFS=$'\t' read -r key value; do
   case $key in
     PROTECTED_PROCESSES) protected_process[$value]=1 ;;
@@ -37,18 +71,24 @@ while IFS=$'\t' read -r key value; do
 done <<< "$config"
 export GROWTH_MB
 
+# notify <key> <cooldown> <English log sentence> <text key> [name=value ...]
+# The log keeps the English sentence. The fields after it carry the same facts for any language.
 notify() {
-  local key=$1
-  local message=${2//[\"\\]/}
-  local cooldown=${3:-$ALERT_COOLDOWN_SEC}
+  # Process names are untrusted text. Keep them on one line and inside their own field.
+  local unsafe=$'[\x01-\x1f\x7f|]'
+  local key=$1 cooldown=$2 message=${3//$~unsafe/ } text
+  shift 3
+  local -a say=("${@//$~unsafe/ }")
   local stamp_file="$STATE_DIR/alerts/$key"
   local now=$(date +%s)
-  if [[ -f $stamp_file ]] && (( now - $(<"$stamp_file") < cooldown )); then
-    return 0
-  fi
-  print $now > "$stamp_file"
-  log "ALERT $message"
-  osascript -e "display notification \"$message\" with title \"Perf watch\""
+  notified=0
+  (( now - $(number "$stamp_file") < cooldown )) && return 0
+  notified=1
+  put "$stamp_file" $now
+  log "ALERT $message | ${(j: | :)say}"
+  text=$(limit 10 "$probe" say "$STATE_DIR" "$say[@]") && [[ -n $text ]] || { log "ERROR no text for $say[1]"; text=$message }
+  # Without "--", osascript would run a name that starts with "-e" as a script.
+  osascript -e 'on run argv' -e 'display notification (item 1 of argv) with title "Perfwatch"' -e 'end run' -- "$text"
 }
 
 # Prints the child processes of a PID, their children, and so on.
@@ -64,6 +104,7 @@ descendants() {
 typeset -A vm_names
 process_sample() {
   local rows ids pid name cpu
+  vm_names=()  # the heartbeat runs for days, and PIDs are reused
   rows=$(awk -v cores="$(sysctl -n hw.logicalcpu)" '
     $1 ~ /^[0-9]+$/ && $2 ~ /^[0-9]+([.][0-9]+)?$/ && $2 <= cores * 100 && NF >= 3 && $3 != "top"')
   ids=$(print -r -- "$rows" | awk '$3 == "com.apple.Virtua" || $3 == "com.apple.Virtualization.VirtualMachine" {print $1}' | paste -sd, -)
@@ -91,7 +132,7 @@ process_sample() {
 # for long ones. kind is STALL (nothing on the Mac could run) or UI_STALL
 # (the screen froze); description starts the notification text.
 record_stall() {
-  local kind=$1 stall_sec=$2 description=$3 top_cpu swap_used
+  local kind=$1 stall_sec=$2 description=$3 id=$4 top_cpu swap_used
   (( stall_sec >= STALL_LOG_SEC )) || return 0
   touch "$STATE_DIR/stall-trigger"
   process_sample < <(ps -Ao pid=,pcpu=,comm= -r | head -n 12 | awk '{pid=$1; cpu=$2; $1=$2=""; sub(/.*\//,""); print pid,cpu,$0}')
@@ -99,7 +140,7 @@ record_stall() {
   swap_used=$(sysctl -n vm.swapusage | awk '{print $6}')
   log "$kind ${stall_sec}s | pressure $(sysctl -n kern.memorystatus_vm_pressure_level) | swap used $swap_used | top: ${top_cpu%, }"
   if (( stall_sec >= STALL_ALERT_SEC )); then
-    notify "${(L)kind}" "$description for ${stall_sec} seconds. Busiest afterwards: ${top_cpu%, }" $STALL_ALERT_COOLDOWN_SEC
+    notify "${(L)kind}" $STALL_ALERT_COOLDOWN_SEC "$description for ${stall_sec} seconds. Busiest afterwards: ${top_cpu%, }" $id "seconds=$stall_sec" "top=${top_cpu%, }"
   fi
 }
 
@@ -112,7 +153,7 @@ run_heartbeat() {
   while true; do
     zselect -t 100  # wait one second (in hundredths) without starting a process
     now=$EPOCHREALTIME
-    if (( now >= next_heartbeat )); then
+    if (( now >= next_heartbeat || now < next_heartbeat - 60 )); then  # the clock can move back
       : > "$STATE_DIR/heartbeat-alive"
       next_heartbeat=$((now + 60))
     fi
@@ -121,7 +162,8 @@ run_heartbeat() {
       # The timer also fires late after the Mac wakes from sleep, which is not a freeze.
       wake_sec=$(sysctl -n kern.waketime | awk '{gsub(/,/, "", $4); print $4}')
       if (( wake_sec < last_tick )); then
-        record_stall STALL $(printf '%.1f' $gap) "The Mac froze"
+        record_stall STALL $(printf '%.1f' $gap) "The Mac froze" alert.stall
+        now=$EPOCHREALTIME  # reporting takes time and is not part of the next gap
       fi
     fi
     last_tick=$now
@@ -132,7 +174,7 @@ if [[ $1 == heartbeat ]]; then
   run_heartbeat
 fi
 if [[ $1 == ui-stall ]]; then
-  record_stall UI_STALL $2 "The screen froze"
+  record_stall UI_STALL $2 "The screen froze" alert.freeze
   exit
 fi
 
@@ -142,39 +184,42 @@ regular_file="$STATE_DIR/last-regular"
 burst_file="$STATE_DIR/burst-until"
 pending="$STATE_DIR/recovery"
 mode=regular
-if [[ -f $regular_file ]]; then
-  age=$(( now - $(<"$regular_file") ))
-  if (( age >= 0 && age < RUN_INTERVAL_MIN * 60 - 5 )); then
-    mode=extra
-    if [[ ! -f $STATE_DIR/stall-trigger && ! -s $pending ]]; then
-      [[ -f $burst_file ]] && (( now <= $(<"$burst_file") )) || exit 0
-    fi
+age=$(( now - $(number "$regular_file") ))
+if (( age >= 0 && age < RUN_INTERVAL_MIN * 60 - 5 )); then
+  mode=extra
+  if [[ ! -f $STATE_DIR/stall-trigger && ! -s $pending ]]; then
+    (( now <= $(number "$burst_file") )) || exit 0
   fi
 fi
 if [[ -f $STATE_DIR/stall-trigger ]]; then
   rm -f "$STATE_DIR/stall-trigger"
-  print $(( now + 150 )) > "$burst_file"
+  put "$burst_file" $(( now + 150 ))
 fi
 
+deadline=$(( SECONDS + 15 ))
 # The first top sample has no CPU baseline, so keep only the second one.
-sample=$(top -l 2 -s 3 -o cpu -n 12 -stats pid,cpu,command | awk '/^Processes:/ {n++} n == 2')
+# top cuts names at 16 bytes, which can split a letter. Drop the broken half.
+sample=$(top -l 2 -s 3 -o cpu -n 12 -stats pid,cpu,command | iconv -c -f UTF-8 -t UTF-8 | awk '/^Processes:/ {n++} n == 2')
 process_sample <<< "$sample"
 
-[[ -n $process_lines ]] || { log "ERROR empty top sample"; exit 1; }
+[[ -n $process_lines ]] || { log "ERROR empty top sample | failure.top"; exit 1; }
 pressure=$(sysctl -n kern.memorystatus_vm_pressure_level)
 idle=$(print -r -- "$sample" | awk '/^CPU usage/ {print $(NF - 1)}')
 used=$(print -r -- "$sample" | awk '/^PhysMem/ {print $2}')
+# top counts cached files as used. This is the figure from Activity Monitor.
+in_use=$("$probe" memory) && in_use=" | in use $in_use" || in_use=""
 free_gb=$(df -g / | awk 'NR == 2 {print $4}')
 disk_mode=normal
 [[ $free_gb == <-> ]] && (( free_gb < DISK_MIN_GB )) && disk_mode=low
 details=$(ps -axo pid=,ppid=,rss=,pcpu=,comm= | "$probe" diagnose "$STATE_DIR/readings.json" "$mode" "$disk_mode") || {
-  log "ERROR process diagnostics unavailable"
+  log "ERROR process diagnostics unavailable | failure.diagnostics"
   details=""
 }
+new_trouble=0
 for detail in ${(f)details}; do
   case $detail in
     THERMAL\ serious|THERMAL\ critical)
-      notify thermal "Mac thermal pressure is ${detail#* }. Performance may be limited." ;;
+      notify thermal $ALERT_COOLDOWN_SEC "Mac thermal pressure is ${detail#* }. Performance may be limited." "alert.thermal.${detail#* }" ;;
     PROCESS\ *|GROWTH\ *|DISK\ *)
       read -r kind target rest <<< "$detail"
       [[ $target == <-> ]] || continue
@@ -184,14 +229,15 @@ for detail in ${(f)details}; do
       cwd=$(lsof -a -p "$target" -d cwd -Fn 2>/dev/null | awk '/^n/ {sub(/^n/,""); sub(/.*\//,""); print; exit}')
       [[ -n $cwd && $cwd != ${HOME:t} ]] && detail+=" | directory: $cwd"
       if [[ $kind == GROWTH && $detail != *" | muted"* ]]; then
-        notify "growth-$target" "Sustained memory growth in PID $target. Check the local Perfwatch log."
+        notify "growth-$target" $ALERT_COOLDOWN_SEC "Sustained memory growth in PID $target. Check the local Perfwatch log." alert.growth "pid=$target"
+        (( notified )) && new_trouble=1
       fi ;;
   esac
   log "$detail"
 done
 
 docker_ready() {
-  [[ $PERFWATCH_STOP_DOCKER == 1 && -x $DOCKER && -z $DOCKER_HOST ]] || return 1
+  [[ $PERFWATCH_STOP_DOCKER == 1 && -x $DOCKER_BIN && -z $DOCKER_HOST ]] || return 1
   [[ $("$DOCKER" context show 2>/dev/null) == desktop-linux ]] || return 1
   local endpoint=$("$DOCKER" context inspect desktop-linux --format '{{.Endpoints.docker.Host}}' 2>/dev/null)
   [[ $endpoint == "unix://$HOME/.docker/run/docker.sock" || $endpoint == unix:///var/run/docker.sock ]] || return 1
@@ -230,20 +276,16 @@ if [[ -s $pending ]]; then
       BEGIN {printf "idle %+.1f points, used %+.0f MiB", b-a, mib(y)-mib(x)}')
     log "VERIFY $action $target $result | idle $before_idle -> $idle | used $before_used -> $used | pressure $before_pressure -> $pressure | $change"
     if [[ $result == (unknown|still-running|restart-unconfirmed) ]]; then
-      notify "verify-$action" "Could not confirm $action recovery. Check the local Perfwatch log."
+      notify "verify-$action" $ALERT_COOLDOWN_SEC "Could not confirm $action recovery. Check the local Perfwatch log." "alert.unconfirmed.$action"
     fi
   done < "$pending"
   rm -f "$pending"
 fi
 if [[ $mode == extra ]]; then
-  log "EXTRA idle $idle | used $used | pressure $pressure | top: ${top_three%, }"
+  log "EXTRA idle $idle | used $used$in_use | pressure $pressure | top: ${top_three%, }"
   exit 0
 fi
-print "$now" > "$regular_file"
-if (( pressure >= 2 || ${idle%\%} < 15 )) || [[ $details == *GROWTH* ]] ||
-   print -r -- "$process_lines" | awk -v limit=$CPU_THRESHOLD '$2 + 0 >= limit {hot=1} END {exit !hot}'; then
-  print $(( now + 150 )) > "$burst_file"
-fi
+put "$regular_file" $now
 
 # CPU: alert when the same PID stays above the threshold for CPU_STRIKES runs.
 typeset -A hot_cpu
@@ -259,39 +301,49 @@ done
 
 for pid cpu in ${(kv)hot_cpu}; do
   strike_file="$STATE_DIR/strikes/$pid"
-  strikes=$(( $(cat "$strike_file" 2>/dev/null || print 0) + 1 ))
-  print $strikes > "$strike_file"
+  strikes=$(( $(number "$strike_file") + 1 ))
+  (( strikes == 1 )) && new_trouble=1
+  put "$strike_file" $strikes
   if (( strikes >= CPU_STRIKES )); then
     # ps prints no name for kernel_task (PID 0), so fall back to top's shortened name.
     name=${vm_names[$pid]:-$(ps -o comm= -p $pid)}
-    notify "cpu-$pid" "${${name:t}:-${hot_name[$pid]}} (PID $pid) has used ${cpu}% CPU for about $(( strikes * RUN_INTERVAL_MIN )) minutes"
+    name=${${name:t}:-${hot_name[$pid]}}
+    minutes=$(( strikes * RUN_INTERVAL_MIN ))
+    notify "cpu-$pid" $ALERT_COOLDOWN_SEC "$name (PID $pid) has used ${cpu}% CPU for about $minutes minutes" alert.cpu "name=$name" "pid=$pid" "cpu=$cpu%" "minutes=$minutes"
   fi
 done
+
+# Extra samples cost CPU, so take them for new trouble or a strained system,
+# not on every run of a process that is already being reported.
+if (( new_trouble || pressure >= 2 || ${idle%\%} < 15 )); then
+  put "$burst_file" $(( now + 150 ))
+fi
 
 # Restart only with an explicit opt-in and an existing sudo policy.
 fseventsd_pid=$(pgrep -x fseventsd)
 fseventsd_mb=$(( $(ps -o rss= -p ${fseventsd_pid:-0} 2>/dev/null || print 0) / 1024 ))
-fseventsd_busy_min=$(( $(cat "$STATE_DIR/strikes/${fseventsd_pid:-0}" 2>/dev/null || print 0) * RUN_INTERVAL_MIN ))
+fseventsd_busy_min=$(( $(number "$STATE_DIR/strikes/${fseventsd_pid:-0}") * RUN_INTERVAL_MIN ))
 if [[ $fseventsd_pid == <-> ]] && (( fseventsd_mb > FSEVENTSD_MAX_MB || fseventsd_busy_min >= FSEVENTSD_CPU_STRIKES * RUN_INTERVAL_MIN )); then
   if [[ $PERFWATCH_RESTART_EVENTS == 1 && -z ${protected_process[fseventsd]} ]] && reserve_action events && sudo -n /usr/bin/killall fseventsd 2>/dev/null; then
     track events "$fseventsd_pid"
-    notify fseventsd-restart "Requested restart of fseventsd. It used ${fseventsd_mb} MB and was busy for ${fseventsd_busy_min} minutes" 0
+    notify fseventsd-restart 0 "Requested restart of fseventsd. It used ${fseventsd_mb} MB and was busy for ${fseventsd_busy_min} minutes" alert.fseventsd.restart "memory=$fseventsd_mb" "minutes=$fseventsd_busy_min"
   else
-    notify fseventsd "fseventsd is using ${fseventsd_mb} MB. Busy for ${fseventsd_busy_min} minutes."
+    notify fseventsd $ALERT_COOLDOWN_SEC "fseventsd is using ${fseventsd_mb} MB. Busy for ${fseventsd_busy_min} minutes." alert.fseventsd "memory=$fseventsd_mb" "minutes=$fseventsd_busy_min"
   fi
 fi
 
+deadline=$(( SECONDS + 60 ))
 if [[ $PERFWATCH_STOP_DEV == 1 ]]; then recover_servers; fi
-if docker_ready; then recover_docker || log "ERROR incomplete Docker sample"; fi
+if docker_ready; then recover_docker || log "ERROR incomplete Docker sample | failure.docker"; fi
 
 # Memory pressure level from the kernel: 1 normal, 2 warning, 4 critical.
 if (( pressure >= 2 )); then
   largest=$(ps -axo rss=,comm= | sort -rn | head -n 3 | awk '{rss = $1; $1 = ""; name = $0; sub(/.*\//, "", name); printf "%s %.1f GB, ", name, rss / 1048576}')
-  notify memory "Memory pressure is high (level $pressure). Largest: ${largest%, }"
+  notify memory $ALERT_COOLDOWN_SEC "Memory pressure is high (level $pressure). Largest: ${largest%, }" alert.memory "level=$pressure" "top=${largest%, }"
 fi
 
 if [[ $disk_mode == low ]]; then
-  notify disk "Only ${free_gb} GB free on the startup disk"
+  notify disk $ALERT_COOLDOWN_SEC "Only ${free_gb} GB free on the startup disk" alert.disk "free=$free_gb"
 fi
 
 # Reports macOS writes for freezes: app hangs and spins, kernel panics,
@@ -302,7 +354,7 @@ if [[ -f $report_marker ]]; then
   new_reports=$(find /Library/Logs/DiagnosticReports "$HOME/Library/Logs/DiagnosticReports" -maxdepth 1 -type f -newer "$report_marker" \
     \( -iname '*.hang' -o -iname '*.spin' -o -iname '*panic*' -o -iname '*watchdog*' -o -iname 'JetsamEvent*' -o -iname '*.shutdownStall' \) 2>/dev/null)
   if [[ -n $new_reports ]]; then
-    notify freeze-report "Check DiagnosticReports for a new hang, panic or memory report" 0
+    notify freeze-report 0 "Check DiagnosticReports for a new hang, panic or memory report" alert.report
   fi
 fi
 mv -f "$report_marker.next" "$report_marker"
@@ -316,14 +368,14 @@ stall_summary=$(awk -v cutoff="$stall_cutoff" '
 
 cpu_summary=$(print -r -- "$sample" | awk '/^CPU usage/ {print $(NF - 1), "idle"}')
 mem_summary=$(print -r -- "$sample" | awk '/^PhysMem/ {sub(/^PhysMem: /, ""); print}')
-log "load $(sysctl -n vm.loadavg | awk '{print $2, $3, $4}') | cpu ${cpu_summary} | mem ${mem_summary} | pressure $pressure | disk ${free_gb} GB free | stalls ${stall_summary} | top: ${top_three%, }"
+log "load $(sysctl -n vm.loadavg | awk '{print $2, $3, $4}') | cpu ${cpu_summary} | mem ${mem_summary}$in_use | pressure $pressure | disk ${free_gb} GB free | stalls ${stall_summary} | top: ${top_three%, }"
 
 zsystem flock -f fd "$lock" || exit 1
 "$probe" history "$STATE_DIR" "$LOG_FILE"
 history_result=$?
 zsystem flock -u $fd
 if (( history_result )); then
-  log "ERROR daily history failed"
+  log "ERROR daily history failed | failure.history"
   exit 1
 fi
 touch "$STATE_DIR/last-success"

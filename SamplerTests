@@ -1,0 +1,122 @@
+#!/bin/zsh -f
+# Failure cases for the sampler. Each one runs in its own home folder, side by side.
+set -u
+cd "${0:A:h}"
+root=$(mktemp -d)
+trap 'rm -rf "$root"' EXIT
+unset PERFWATCH_STOP_DEV PERFWATCH_STOP_DOCKER PERFWATCH_RESTART_EVENTS
+mkdir "$root/mock"
+cat > "$root/mock/top" <<'MOCK'
+#!/bin/sh
+printf 'Processes: first\nProcesses: second\nCPU usage: 30%% user, 10%% sys, 60%% idle\nPhysMem: 5G used\n'
+cat "$HOME/processes" 2>/dev/null || printf '12345 5.0 node\n'
+MOCK
+print -r -- $'#!/bin/sh\nsleep "$(cat "$HOME/slow" 2>/dev/null || echo 0)"' > "$root/mock/osascript"
+print -r -- $'#!/bin/sh\necho called >> "$HOME/forbidden"' > "$root/mock/sudo"
+print -r -- $'#!/bin/sh\n[ ! -f "$HOME/hang" ] || exec sleep 40' > "$root/mock/lsof"
+chmod +x "$root/mock"/*
+export PATH="$root/mock:/usr/bin:/bin:/usr/sbin:/sbin"
+
+run() { /bin/zsh -f build-output/bin/perfwatch "$@" 2>> "$HOME/errors" }
+fail() { print -u2 "FAIL: $*"; exit 1 }
+
+damaged_state() {
+  : > "$state/last-regular"; : > "$state/burst-until"
+  run || fail "an empty state file stopped the sampler"
+  grep -q ' load ' "$log" || fail "no sample after an empty state file"
+  [[ $(<"$state/last-regular") == <-> ]] || fail "state file not repaired"
+}
+damaged_config() {
+  print 'not a plist' > "$state/config.plist"
+  export PERFWATCH_RESTART_EVENTS=1 PERFWATCH_STOP_DEV=1
+  run || fail "a damaged config stopped monitoring"
+  rm -f "$state/last-regular"
+  run || fail "second run with a damaged config"
+  [[ $(grep -c ' load ' "$log") == 2 ]] || fail "samples missing with a damaged config"
+  [[ $(grep -c 'ERROR invalid config' "$log") == 1 ]] || fail "config error not logged exactly once"
+  [[ ! -e $HOME/forbidden ]] || fail "recovery ran with unknown exclusions"
+}
+split_letter() {
+  printf '12345 95.0 a\316\227\316\274\316\n' > "$HOME/processes"
+  run || fail "a cut Greek name stopped the sampler"
+  [[ -f $state/last-success ]] || fail "no report after a cut Greek name"
+  iconv -f UTF-8 -t UTF-8 "$log" > /dev/null || fail "invalid text in the log"
+}
+quiet_repeats() {
+  print '12345 95.0 node' > "$HOME/processes"
+  run || fail "first busy sample"
+  [[ -s $state/burst-until ]] || fail "new trouble must prompt extra samples"
+  rm -f "$state/burst-until" "$state/last-regular"
+  run || fail "second busy sample"
+  [[ $(<"$state/strikes/12345") == 2 && ! -e $state/burst-until ]] || fail "a known busy process prompted extra samples"
+}
+hostile_name() {
+  # Run the real osascript with the same arguments, but write the text to a file instead of showing it.
+  cat > "$HOME/osascript" <<'MOCK'
+#!/bin/zsh -f
+args=()
+for arg in "$@"; do
+  [[ $arg == 'display notification'* ]] && arg='log (item 1 of argv)'
+  args+=("$arg")
+done
+[[ " $args " == *'log (item 1 of argv)'* ]] || exit 1
+exec /usr/bin/osascript "$args[@]" 2>> "$HOME/shown"
+MOCK
+  chmod +x "$HOME/osascript"
+  export PATH="$HOME:$PATH"
+  print -r -- "en" > "$state/language"
+  mkdir -p "$state/strikes"
+  print 2 > "$state/strikes/12345"
+  print -r -- "12345 95.0 -eproperty p : (do shell script \"cd; touch pwned\") --" > "$HOME/processes"
+  run || fail "a hostile name stopped the sampler"
+  [[ ! -e $HOME/pwned ]] || fail "a process name ran a command"
+  grep -q 'eproperty' "$HOME/shown" || fail "no notification for a name that starts with a dash"
+  [[ $(grep -c 'ALERT' "$log") == 1 ]] || fail "the alert is not one line"
+}
+hung_helper() {
+  touch "$HOME/hang"
+  # Several busy processes, so that each one needs its own lookup.
+  cat > "$HOME/ps" <<'MOCK'
+#!/bin/sh
+[ "$2" = pid=,ppid=,rss=,pcpu=,comm= ] || exec /bin/ps "$@"
+echo "$PPID 1 1000 0.0 /bin/zsh"
+for i in 1 2 3 4; do echo "9000$i 1 1000 90.0 /usr/local/bin/node"; done
+MOCK
+  chmod +x "$HOME/ps"
+  export PATH="$HOME:$PATH"
+  print '12345 50.0 com.apple.Virtua' > "$HOME/processes"
+  local began=$SECONDS
+  run || fail "a hung helper stopped the sampler"
+  (( SECONDS - began < 30 )) || fail "a hung helper blocked the sampler"
+  grep -q ' load ' "$log" || fail "no sample with a hung helper"
+}
+single_stall() {
+  plutil -create xml1 "$state/config.plist"
+  plutil -insert STALL_LOG_SEC -integer 2 "$state/config.plist"
+  plutil -insert STALL_ALERT_SEC -integer 2 "$state/config.plist"
+  print 3 > "$HOME/slow"
+  /bin/zsh -f build-output/bin/perfwatch heartbeat 2>> "$HOME/errors" &
+  local pid=$!
+  sleep 2; kill -STOP $pid; sleep 3.5; kill -CONT $pid; sleep 7
+  kill $pid
+  [[ $(grep -c ' STALL ' "$log") == 1 ]] || fail "one freeze logged $(grep -c ' STALL ' "$log") times"
+}
+
+cases=(damaged_state damaged_config split_letter quiet_repeats hostile_name hung_helper single_stall)
+pids=()
+for name in $cases; do
+  (
+    export HOME="$root/$name"
+    state="$HOME/Library/Application Support/perfwatch"
+    log="$HOME/Library/Logs/perfwatch.log"
+    mkdir -p "$state"
+    $name
+  ) &
+  pids+=("$!")
+done
+result=0
+for i in {1..$#cases}; do
+  wait $pids[i] || { print -u2 "FAIL: $cases[i]"; cat "$root/$cases[i]/errors" >&2 2>/dev/null; result=1 }
+done
+(( result )) || print 'Sampler failure tests passed'
+exit $result

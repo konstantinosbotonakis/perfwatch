@@ -70,7 +70,7 @@ final class AddressDirectory: ObservableObject {
         guard active, enabled, names[ip] == nil, pending.insert(ip).inserted else { return }
         let token = generation
         queue.addOperation { [weak self] in
-            let name = Peer.hostname(ip) ?? "No hostname"
+            let name = Peer.hostname(ip) ?? ""  // no name
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.generation == token else { return }
                 self.pending.remove(ip)
@@ -83,27 +83,32 @@ final class AddressDirectory: ObservableObject {
 struct AddressInfo: View {
     @ObservedObject var directory: AddressDirectory
     let address: String
+    private var ip: String { String(address.prefix { $0 != "%" }) }
+
+    private static func country(_ ip: String) -> String {
+        guard let code = CountryIndex.shared.code(ip) else { return L("address.unknownCountry") }
+        return code == "local" ? L("address.local") : Catalog.current.locale.localizedString(forRegionCode: code) ?? code
+    }
+
+    // Country and server name as one piece of text, for a sentence about the whole row.
+    static func summary(_ address: String, _ directory: AddressDirectory) -> String {
+        let ip = String(address.prefix { $0 != "%" })
+        return [country(ip), directory.names[ip] ?? ""].filter { !$0.isEmpty }.joined(separator: ", ")
+    }
 
     var body: some View {
-        let ip = String(address.prefix { $0 != "%" })
-        let code = CountryIndex.shared.code(ip)
-        let country = code.flatMap { Locale.current.localizedString(forRegionCode: $0) } ?? code ?? "Unknown country"
-        return HStack(spacing: 6) {
-            if code == "local" {
-                Label("Local network", systemImage: "network")
-            } else {
-                Text(country).fontWeight(.medium).lineLimit(1)
-                if directory.enabled {
-                    Text("·")
-                    let host = directory.names[ip] ?? "Resolving…"
-                    Text(host).lineLimit(1).truncationMode(.middle).help(host).textSelection(.enabled)
-                }
+        let local = CountryIndex.shared.code(ip) == "local"
+        HStack(spacing: 5) {
+            Text(Self.country(ip)).fontWeight(.medium).lineLimit(1).fixedSize()
+            if !local && directory.enabled {
+                let host = directory.names[ip].map { $0.isEmpty ? L("address.noHostname") : $0 } ?? L("address.resolving")
+                Text("·")
+                Text(host).lineLimit(1).truncationMode(.middle).help(host)
             }
-            Spacer(minLength: 0)
         }
-        .font(.caption).foregroundStyle(.secondary)
+        .font(.subheadline).foregroundStyle(Ink.quiet)
         .task(id: directory.active && directory.enabled ? ip : "") {
-            guard directory.active, directory.enabled, code != "local" else { return }
+            guard directory.active, directory.enabled, !local else { return }
             do { try await Task.sleep(nanoseconds: 180_000_000) } catch { return }
             directory.resolve(ip)
         }
@@ -113,11 +118,10 @@ struct AddressInfo: View {
 struct DNSControl: View {
     @ObservedObject var directory: AddressDirectory
     var body: some View {
-        HStack {
-            Toggle("Hostnames", isOn: $directory.enabled).toggleStyle(.switch).controlSize(.small)
-            Spacer()
-            Text(directory.enabled ? "Uses system DNS · Country estimated" : "Country estimated offline")
-                .font(.caption).foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: Gap.hair) {
+            Toggle(isOn: $directory.enabled) { Text(L("address.hostnames")).frame(maxWidth: .infinity, alignment: .leading) }
+                .toggleStyle(.switch).frame(minHeight: 24).accessibilityLabel(L("address.hostnames"))
+            Text(L(directory.enabled ? "address.dns.on" : "address.dns.off")).font(.subheadline).foregroundStyle(Ink.quiet).fixedSize(horizontal: false, vertical: true)
         }
     }
 }

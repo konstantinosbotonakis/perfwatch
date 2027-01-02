@@ -1,8 +1,9 @@
 import AppKit
 
 private struct Failure: LocalizedError {
-    let message: String
-    var errorDescription: String? { message }
+    let phrase: Phrase
+    var errorDescription: String? { phrase.text }
+    init(_ name: String, _ values: [String: Phrase.Value] = [:]) { phrase = Phrase("install.error." + name, values) }
 }
 
 private struct Installation {
@@ -30,17 +31,18 @@ private struct Installation {
             let args = plist?["ProgramArguments"] as? [String] ?? []
             guard plist?["Label"] as? String == name, labels[suffix] == nil,
                   args.contains(bin.appendingPathComponent(tool).path) || args.contains(home.appendingPathComponent(".local/bin/" + tool).path)
-            else { throw Failure(message: "Conflicting launch agent: " + name) }
+            else { throw Failure("conflict", ["name": .text(name)]) }
             labels[suffix] = name
         }
         return labels
     }
 
-    func change(remove: Bool) throws {
+    // Without a language, as in an automatic update, the saved choice stays as it is.
+    func change(remove: Bool, language: Language? = nil) throws {
         let old = try labels()
         if !remove {
             let sampler = try Data(contentsOf: resources.appendingPathComponent("perfwatch"))
-            guard sampler.starts(with: Data("#!/bin/zsh".utf8)) else { throw Failure(message: "Invalid sampler in package") }
+            guard sampler.starts(with: Data("#!/bin/zsh".utf8)) else { throw Failure("sampler") }
         }
         let main = old[""] ?? "local.perfwatch"
         let config = state.appendingPathComponent("config.plist")
@@ -72,7 +74,7 @@ private struct Installation {
         }
         for name in tools {
             let target = bin.appendingPathComponent(name)
-            if old.isEmpty && fm.fileExists(atPath: target.path) { throw Failure(message: "An existing installation needs inspection before continuing.") }
+            if old.isEmpty && fm.fileExists(atPath: target.path) { throw Failure("existing") }
             if remove { deletions.append(target) }
             else { changes[target] = try Data(contentsOf: resources.appendingPathComponent(name)) }
         }
@@ -86,12 +88,13 @@ private struct Installation {
                 try fm.createDirectory(at: dir, withIntermediateDirectories: true)
             }
         }
+        if let language, !remove { changes[Language.file(in: state)] = Data(language.rawValue.utf8) }
         let versionFile = state.appendingPathComponent("release-version")
         if remove { deletions.append(versionFile) }
         else if let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String {
             if let prior = try? String(contentsOf: versionFile, encoding: .utf8),
                version.compare(prior, options: .numeric) == .orderedAscending {
-                throw Failure(message: "A newer version is installed. Use the latest installer.")
+                throw Failure("newer")
             }
             changes[versionFile] = Data(version.utf8)
         }
@@ -99,7 +102,7 @@ private struct Installation {
         var saved = [URL:Data]()
         for url in targets where fm.fileExists(atPath: url.path) {
             guard try url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else {
-                throw Failure(message: "Unexpected file type for " + url.lastPathComponent)
+                throw Failure("fileType", ["name": .text(url.lastPathComponent)])
             }
             saved[url] = try Data(contentsOf: url)
         }
@@ -113,7 +116,7 @@ private struct Installation {
         var touched = [URL]()
         do {
             for label in old.values where launch(["print", domain + "/" + label]) {
-                guard launch(["bootout", domain + "/" + label]) else { throw Failure(message: "Cannot stop " + label) }
+                guard launch(["bootout", domain + "/" + label]) else { throw Failure("stop", ["name": .text(label)]) }
                 stopped.append(label)
             }
             for url in targets {
@@ -122,17 +125,23 @@ private struct Installation {
                 else if saved[url] != nil { try fm.removeItem(at: url) }
             }
             for (label, file) in jobs {
-                guard launch(["bootstrap", domain, file.path]) else { throw Failure(message: "Cannot load " + label) }
+                guard launch(["bootstrap", domain, file.path]) else { throw Failure("load", ["name": .text(label)]) }
                 started.append(label)
             }
         } catch {
             for label in started { _ = launch(["bootout", domain + "/" + label]) }
+            // Restore what we can and always restart the agents, even if one file cannot be written.
+            var failures = [String]()
             for url in touched {
-                if let data = saved[url] { try write(data, url) }
-                else if fm.fileExists(atPath: url.path) { try fm.removeItem(at: url) }
+                do {
+                    if let data = saved[url] {
+                        if (try? Data(contentsOf: url)) != data { try write(data, url) }
+                    } else if fm.fileExists(atPath: url.path) { try fm.removeItem(at: url) }
+                } catch { failures.append(url.lastPathComponent) }
             }
-            for label in stopped where !launch(["bootstrap", domain, agent(label).path]) {
-                throw Failure(message: "Could not restart " + label + " after rollback.")
+            for label in stopped where !launch(["bootstrap", domain, agent(label).path]) { failures.append(label) }
+            guard failures.isEmpty else {
+                throw Failure("restore", ["error": .text(error.localizedDescription), "names": .text(failures.joined(separator: ", "))])
             }
             throw error
         }
@@ -149,15 +158,25 @@ private func launchctl(_ args: [String]) -> Bool {
     catch { return false }
 }
 
+private struct TestFailure: Error { let message: String }
+
 private func test(_ resources: URL) throws {
+    Catalog.missing = { fputs("FAIL: missing text \($0)\n", stderr); exit(1) }
+    let gaps = StringTests.problems(Catalog(.el).entries, Catalog(.en).entries)
+    guard gaps.isEmpty else { throw TestFailure(message: gaps.joined(separator: ", ")) }
     let temp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: temp) }
     var fail = false
+    var restarts = 0
     let setup = Installation(home: temp, resources: resources) { args in
+        if args.first == "bootstrap" { restarts += 1 }
         if fail && args.first == "bootstrap" { fail = false; return false }
         return true
     }
     try setup.change(remove: false)
+    guard Language.saved(in: setup.state) == .el, !FileManager.default.fileExists(atPath: Language.file(in: setup.state).path)
+    else { throw TestFailure(message: "Greek is the default") }
+    try setup.change(remove: false, language: .en)
     let sampler = Process()
     sampler.executableURL = URL(fileURLWithPath: "/bin/zsh")
     sampler.arguments = ["-f", setup.bin.appendingPathComponent("perfwatch").path, "ui-stall", "2.5"]
@@ -166,79 +185,113 @@ private func test(_ resources: URL) throws {
     sampler.waitUntilExit()
     let log = temp.appendingPathComponent("Library/Logs/perfwatch.log")
     guard sampler.terminationStatus == 0, try String(contentsOf: log, encoding: .utf8).contains("UI_STALL 2.5s") else {
-        throw Failure(message: "Installed sampler failed its isolated test")
+        throw TestFailure(message: "Installed sampler failed its isolated test")
     }
     let version = try String(contentsOf: setup.state.appendingPathComponent("release-version"), encoding: .utf8)
     guard version == Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String else {
-        throw Failure(message: "Missing installed version")
+        throw TestFailure(message: "Missing installed version")
     }
     let file = setup.agent("local.perfwatch")
     var plist = try PropertyListSerialization.propertyList(from: Data(contentsOf: file), format: nil) as! [String:Any]
     guard plist["EnvironmentVariables"] == nil, (plist["ProgramArguments"] as! [String]).contains(setup.bin.appendingPathComponent("perfwatch").path)
-    else { throw Failure(message: "Invalid fresh installation") }
+    else { throw TestFailure(message: "Invalid fresh installation") }
     plist["EnvironmentVariables"] = ["PERFWATCH_STOP_DEV":"1"]
     let expected = try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
     try expected.write(to: file)
     fail = true
     var rolledBack = false
     do { try setup.change(remove: false) } catch { rolledBack = true }
-    guard rolledBack, !fail, try Data(contentsOf: file) == expected else { throw Failure(message: "Rollback failed") }
+    guard rolledBack, !fail, try Data(contentsOf: file) == expected else { throw TestFailure(message: "Rollback failed") }
     try setup.change(remove: false)
-    guard try Data(contentsOf: file) == expected else { throw Failure(message: "Upgrade failed") }
+    guard try Data(contentsOf: file) == expected, Language.saved(in: setup.state) == .en else { throw TestFailure(message: "Upgrade failed") }
+    let writable = FileManager.default
+    try writable.setAttributes([.posixPermissions: 0o500], ofItemAtPath: setup.bin.path)
+    restarts = 0
+    var refused = false
+    // The agents are already stopped when the read-only folder refuses the change.
+    do { try setup.change(remove: true) } catch { refused = true }
+    try writable.setAttributes([.posixPermissions: 0o700], ofItemAtPath: setup.bin.path)
+    guard refused, restarts == 4 else { throw TestFailure(message: "A failed change left agents stopped") }
     try setup.change(remove: true)
     guard try setup.labels().isEmpty, FileManager.default.fileExists(atPath: setup.state.appendingPathComponent("config.plist").path)
-    else { throw Failure(message: "Removal failed") }
+    else { throw TestFailure(message: "Removal failed") }
     print("Packaged installer tests passed")
 }
 
-umask(0o077)
-let resources = Bundle.main.resourceURL!
-if CommandLine.arguments.dropFirst().first == "--test" {
-    try test(resources)
-} else if CommandLine.arguments.count == 3 && CommandLine.arguments[1] == "--apply-update" {
-    let setup = Installation(home: FileManager.default.homeDirectoryForCurrentUser, resources: resources, launch: launchctl)
-    let folder = Bundle.main.bundleURL.deletingLastPathComponent()
-    let version = CommandLine.arguments[2]
-    guard folder.deletingLastPathComponent().standardizedFileURL.path == setup.state.standardizedFileURL.path,
-          folder.lastPathComponent.hasPrefix("update-"),
-          UUID(uuidString: String(folder.lastPathComponent.dropFirst(7))) != nil,
-          Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String == version
-    else { exit(1) }
-    defer {
-        try? FileManager.default.removeItem(at: folder)
-        _ = launchctl(["remove", "local.perfwatch." + folder.lastPathComponent])
-    }
-    do {
-        let installed = try setup.labels()
-        guard installed[""] != nil, installed[".menu"] != nil else { throw Failure(message: "Missing installation") }
-        try? FileManager.default.removeItem(at: setup.state.appendingPathComponent("update-error"))
-        try setup.change(remove: false)
-    } catch {
-        try? Data("Update to \(version) failed. Check login agents and retry.".utf8).write(to: setup.state.appendingPathComponent("update-error"), options: .atomic)
-    }
-} else {
-    let app = NSApplication.shared
-    app.setActivationPolicy(.regular)
-    app.activate(ignoringOtherApps: true)
-    let setup = Installation(home: FileManager.default.homeDirectoryForCurrentUser, resources: resources, launch: launchctl)
-    do {
-        let installed = try !setup.labels().isEmpty
-        let alert = NSAlert()
-        alert.messageText = "Perfwatch " + (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "")
-        alert.informativeText = installed
-            ? "Update the menu and login agents for this account. Settings and history are preserved. Resume paused IPs before removing Perfwatch."
-            : "Install the menu bar monitor and four login agents for this account. Automatic updates are on. Recovery starts off. Traffic history stays on this Mac for 30 days. Hostname lookups use system DNS."
-        alert.addButton(withTitle: installed ? "Update" : "Install")
-        alert.addButton(withTitle: "Cancel")
-        if installed { alert.addButton(withTitle: "Remove").hasDestructiveAction = true }
-        let choice = alert.runModal()
-        if choice == .alertFirstButtonReturn || choice == .alertThirdButtonReturn {
-            let remove = choice == .alertThirdButtonReturn
-            try setup.change(remove: remove)
-            let done = NSAlert()
-            done.messageText = remove ? "Perfwatch removed" : "Perfwatch installed"
-            done.informativeText = remove ? "Settings and history are still on this Mac." : "Click the coloured bars in the menu bar. Open this app again to update or remove Perfwatch."
-            done.runModal()
+@main struct PerfwatchInstaller {
+    static func main() throws {
+        umask(0o077)
+        let resources = Bundle.main.resourceURL!
+        if CommandLine.arguments.dropFirst().first == "--test" {
+            try test(resources)
+        } else if CommandLine.arguments.count == 3 && CommandLine.arguments[1] == "--apply-update" {
+            let setup = Installation(home: FileManager.default.homeDirectoryForCurrentUser, resources: resources, launch: launchctl)
+            let folder = Bundle.main.bundleURL.deletingLastPathComponent()
+            let version = CommandLine.arguments[2]
+            guard folder.deletingLastPathComponent().standardizedFileURL.path == setup.state.standardizedFileURL.path,
+                  folder.lastPathComponent.hasPrefix("update-"),
+                  UUID(uuidString: String(folder.lastPathComponent.dropFirst(7))) != nil,
+                  Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String == version
+            else { exit(1) }
+            defer {
+                try? FileManager.default.removeItem(at: folder)
+                _ = launchctl(["remove", "local.perfwatch." + folder.lastPathComponent])
+            }
+            do {
+                let installed = try setup.labels()
+                guard installed[""] != nil, installed[".menu"] != nil else { throw Failure("missing") }
+                try? FileManager.default.removeItem(at: setup.state.appendingPathComponent("update-error"))
+                try setup.change(remove: false)
+            } catch {
+                try? Data("Update to \(version) failed. Check login agents and retry.".utf8).write(to: setup.state.appendingPathComponent("update-error"), options: .atomic)
+            }
+        } else {
+            let app = NSApplication.shared
+            app.setActivationPolicy(.regular)
+            app.activate(ignoringOtherApps: true)
+            let setup = Installation(home: FileManager.default.homeDirectoryForCurrentUser, resources: resources, launch: launchctl)
+            Catalog.current = Catalog(Language.saved(in: setup.state))
+            do {
+                let installed = try !setup.labels().isEmpty
+                let alert = NSAlert()
+                for _ in 0..<(installed ? 3 : 2) { alert.addButton(withTitle: "") }
+                if installed { alert.buttons[2].hasDestructiveAction = true }
+                alert.buttons[1].keyEquivalent = "\u{1b}"  // Escape follows the English word Cancel otherwise
+                func write() {
+                    alert.messageText = L("install.title", ["version": .text(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "")])
+                    alert.informativeText = L(installed ? "install.updateIntro" : "install.intro")
+                    for (button, key) in zip(alert.buttons, [installed ? "install.update" : "update.install", "action.cancel", "install.remove"]) { button.title = L(key) }
+                }
+                write()
+                var language = Language.saved(in: setup.state)
+                alert.accessoryView = LanguageControl(language) { language = $0; Catalog.current = Catalog($0); write(); alert.layout() }
+                let choice = alert.runModal()
+                if choice == .alertFirstButtonReturn || choice == .alertThirdButtonReturn {
+                    let remove = choice == .alertThirdButtonReturn
+                    try setup.change(remove: remove, language: language)
+                    tell(L(remove ? "install.removed" : "install.done"), L(remove ? "install.removed.detail" : "install.done.detail"))
+                }
+            } catch { tell(L("install.failed"), error.localizedDescription) }
         }
-    } catch { NSAlert(error: error).runModal() }
+    }
+
+    private static func tell(_ title: String, _ detail: String) {
+        let alert = NSAlert()
+        (alert.messageText, alert.informativeText) = (title, detail)
+        alert.addButton(withTitle: L("install.ok"))
+        alert.runModal()
+    }
+}
+
+private final class LanguageControl: NSSegmentedControl {
+    private var changed: (Language) -> Void = { _ in }
+
+    convenience init(_ language: Language, _ changed: @escaping (Language) -> Void) {
+        self.init(labels: Language.allCases.map { Phrase("language.name").text(in: Catalog($0)) }, trackingMode: .selectOne, target: nil, action: nil)
+        (self.changed, target, action) = (changed, self, #selector(pick))
+        selectedSegment = Language.allCases.firstIndex(of: language)!
+        setAccessibilityLabel(L("language.menu"))
+    }
+
+    @objc private func pick() { changed(Language.allCases[selectedSegment]) }
 }

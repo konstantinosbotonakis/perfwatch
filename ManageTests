@@ -73,9 +73,14 @@ exit 0
         self.run_manage('upgrade')
         migrated = plistlib.loads(legacy.read_bytes())
         self.assertEqual(migrated['Label'], old['Label'])
-        menu = plistlib.loads((self.agents / 'local.perfwatch.menu.plist').read_bytes())
+        menu = plistlib.loads((self.agents / 'example.perfwatch.menu.plist').read_bytes())
         self.assertEqual(menu['ProgramArguments'][-1], old['Label'])
+        self.assertEqual(menu['Label'], old['Label'] + '.menu')
         self.assertEqual(migrated['EnvironmentVariables'], old['EnvironmentVariables'])
+        inode = (self.bin / 'perfwatch-menu').stat().st_ino
+        self.run_manage('upgrade')
+        self.assertNotEqual((self.bin / 'perfwatch-menu').stat().st_ino, inode)
+        self.assertEqual([p.name for p in self.bin.iterdir() if p.name.endswith('.new')], [])
         before = legacy.read_bytes()
         executable = (self.bin / 'perfwatch').read_bytes()
         (self.root / 'fail').touch()
@@ -83,6 +88,16 @@ exit 0
         self.assertEqual(legacy.read_bytes(), before)
         self.assertEqual((self.bin / 'perfwatch').read_bytes(), executable)
         self.assertIn('bootstrap gui/', (self.root / 'calls').read_text())
+
+    def test_read_only_folder_never_leaves_agents_stopped(self):
+        self.run_manage('install')
+        for action in ('upgrade', 'uninstall'):
+            (self.root / 'calls').write_text('')
+            self.bin.chmod(0o500)
+            self.run_manage(action, ok=False)
+            self.bin.chmod(0o700)
+            self.assertEqual((self.root / 'calls').read_text().count('bootstrap '), 4, action)
+            self.assertEqual(len(list(self.agents.glob('*.plist'))), 4, action)
 
     def test_unrelated_agent_collision_is_untouched(self):
         path = self.agents / 'local.perfwatch.plist'

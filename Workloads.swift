@@ -1,16 +1,8 @@
 import AppKit
 
-enum WorkloadError: LocalizedError {
+enum WorkloadError: Explained {
     case changed, unavailable, protected, failed
-
-    var errorDescription: String? {
-        switch self {
-        case .changed: return "The process or workload changed. Check again."
-        case .unavailable: return "Couldn’t reach the local engine. Check its status and CLI installation."
-        case .protected: return "Protected by Perfwatch settings. Check the settings file."
-        case .failed: return "Couldn’t confirm the action. Inspect the workload before retrying."
-        }
-    }
+    var phrase: Phrase { Phrase("error.\(self)") }
 }
 
 struct Container: Identifiable, Equatable {
@@ -40,7 +32,7 @@ enum Engine: Equatable {
         guard proc_pidpath(pid, &path, UInt32(path.count)) > 0,
               String(cString: path).hasPrefix("/System/Library/Frameworks/Virtualization.framework/"),
               String(cString: path).hasSuffix("/com.apple.Virtualization.VirtualMachine") else { return nil }
-        let output = command("/usr/sbin/lsof", ["-nP", "-a", "-p", String(pid), "-Fn"], timeout: 5).1
+        let output = command("/usr/sbin/lsof", ["-nP", "-a", "-p", String(pid), "-Fn"], timeout: 5, keeping: { $0.hasSuffix(".raw") }).1
         for line in output.split(separator: "\n") {
             if line.contains("/com.docker.docker/Data/vms/"), line.hasSuffix("/data/Docker.raw") { return .docker }
             if line.contains("/containers/podman/machine/applehv/"),
@@ -78,23 +70,28 @@ enum Engine: Equatable {
         }
     }
 
-    func list() throws -> [Container] {
+    func list() throws -> [Container] { Self.active(try all()) }
+
+    private func all() throws -> [Container] {
         let format = #"{{.ID}}|{{.Names}}|{{.State}}|{{.Label "com.docker.compose.project"}}|{{.Image}}"#
         let (code, output) = command(executable, try endpoint() + ["ps", "--all", "--no-trunc", "--format", format], timeout: 15)
         guard code == 0 else { throw WorkloadError.unavailable }
-        return try Self.active(output)
+        return try Self.parse(output)
     }
 
-    static func active(_ output: String) throws -> [Container] {
+    static func parse(_ output: String) throws -> [Container] {
         try output.split(separator: "\n").map {
             guard let row = Container($0) else { throw WorkloadError.unavailable }
             return row
-        }.filter { ["running", "paused", "restarting"].contains($0.state) }
+        }
+    }
+    static func active(_ rows: [Container]) -> [Container] {
+        rows.filter { ["running", "paused", "restarting"].contains($0.state) }
     }
 
     enum Action: String {
         case pause, unpause, restart
-        var title: String { self == .unpause ? "Resume" : rawValue.capitalized }
+        var title: String { L("workload.\(self)") }
     }
 
     var restartArguments: [String] {
@@ -106,7 +103,8 @@ enum Engine: Equatable {
 
     func apply(_ action: Action, to target: Container?, identity: GrowthIdentity) throws {
         guard GrowthIdentity.current(identity.pid) == identity, Engine.detect(identity.pid) == self else { throw WorkloadError.changed }
-        let rows = try list()
+        // A stopped container still protects its Compose group, but a VM restart does not interrupt it.
+        let rows = target == nil ? try list() : try all()
         guard target.map(rows.contains) ?? (action == .restart) else { throw WorkloadError.changed }
         if action != .unpause {
             try checkProtection(process: "com.apple.Virtualization.VirtualMachine", rows: rows, target: target)

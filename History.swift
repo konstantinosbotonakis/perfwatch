@@ -61,7 +61,7 @@ func updateHistory(state: URL, log: URL, now: Date) throws {
         if let previous {
             rotate = previous != today
         } else {
-            let contents = try String(contentsOf: log, encoding: .utf8)
+            let contents = String(decoding: try Data(contentsOf: log), as: UTF8.self)
             rotate = contents.split(separator: "\n").contains { line in
                 let date = String(line.prefix(10))
                 return date.count == 10 && formatter.date(from: date) != nil && date < today
@@ -90,10 +90,14 @@ func updateHistory(state: URL, log: URL, now: Date) throws {
                 let extra = history.appendingPathComponent("\(today)-\(UUID().uuidString).gz")
                 try gzip(log, extra)
             }
-            guard let contents = String(data: current, encoding: .utf8) else { throw CocoaError(.fileReadCorruptFile) }
-            let kept = contents.components(separatedBy: "\n").filter { line in
+            // One damaged character must not stop rotation or the report.
+            // The last six hours stay in the log too, because the chart looks back past midnight.
+            let clock = DateFormatter()
+            clock.locale = formatter.locale; clock.calendar = formatter.calendar; clock.dateFormat = "yyyy-MM-dd HH:mm:ss"
+            let recent = clock.string(from: now.addingTimeInterval(-21600))
+            let kept = String(decoding: current, as: UTF8.self).components(separatedBy: "\n").filter { line in
                 let date = String(line.prefix(10))
-                return date.count != 10 || formatter.date(from: date) == nil || date >= today
+                return date.count != 10 || formatter.date(from: date) == nil || date >= today || line.prefix(19) >= recent
             }.joined(separator: "\n")
             try write(Data(kept.utf8), to: log)
         } else {
@@ -105,7 +109,7 @@ func updateHistory(state: URL, log: URL, now: Date) throws {
     if !fm.fileExists(atPath: log.path) { try write(Data(), to: log) }
     try write(Data(today.utf8), to: marker)
 
-    let texts = [try String(contentsOf: log, encoding: .utf8)]
+    let texts = [String(decoding: try Data(contentsOf: log), as: UTF8.self)]
     var offenders: [String: (count: Int, peak: Double)] = [:]
     var memories: [Double] = []
     var pressures: [Int] = []
@@ -138,7 +142,7 @@ func updateHistory(state: URL, log: URL, now: Date) throws {
             }
             if body.hasPrefix("load ") || body.hasPrefix("EXTRA ") {
                 if let p = number(#"\| pressure ([0-9]+)"#, body).flatMap(Int.init) { pressures.append(p) }
-                if let raw = number(#"(?:mem |used )([0-9.]+[GMK])"#, body), let n = Double(raw.dropLast()) {
+                if let raw = number(#"\| in use ([0-9.]+[GMK])"#, body), let n = Double(raw.dropLast()) {
                     memories.append(n * (raw.hasSuffix("G") ? 1024 : raw.hasSuffix("K") ? 1 / 1024 : 1))
                 }
                 if let range = body.range(of: "| top: ") {
@@ -150,19 +154,25 @@ func updateHistory(state: URL, log: URL, now: Date) throws {
             }
         }
     }
-    func counts(_ values: [String: Int]) -> String {
-        values.isEmpty ? "none recorded" : values.keys.sorted().map { "\($0): \(values[$0]!)" }.joined(separator: ", ")
+    // The report is for reading, so it uses the chosen language. The log it comes from does not.
+    func counts(_ values: [String: Int], _ group: String) -> Phrase.Value {
+        values.isEmpty ? .phrase(Phrase("daily.none")) : .text(values.keys.sorted().map { name in
+            let known = Catalog.current.entries[group + name] != nil
+            return (known ? Phrase(group + name).text : name) + ": \(values[name]!)"
+        }.joined(separator: ", "))
     }
     let top = offenders.sorted { $0.value.peak == $1.value.peak ? $0.key < $1.key : $0.value.peak > $1.value.peak }.prefix(5)
-    var lines = ["Perfwatch daily health — \(today)", "Top CPU observations:"]
-    lines += top.isEmpty ? ["  none recorded"] : top.map { "  \($0.key): peak \(String(format: "%.1f", $0.value.peak))%, \($0.value.count) observations" }
+    var lines = [L("daily.title", ["date": .text(today)]), L("daily.top")]
+    lines += top.isEmpty ? ["  " + L("daily.none")] : top.map {
+        "  " + L("daily.process", ["name": .text($0.key), "cpu": .text($0.value.peak.percent(1)), "count": .count($0.value.count)])
+    }
     if let first = memories.first, let last = memories.last, let high = memories.max() {
-        lines.append("Memory used: first \(Int(first)) MiB, last \(Int(last)) MiB, peak \(Int(high)) MiB (\(memories.count) samples)")
-    } else { lines.append("Memory used: unavailable") }
-    lines.append("Memory pressure: \(pressures.max().map(String.init) ?? "unavailable") peak; growth alerts: \(growth)")
-    lines.append("Stalls: \(stalls), longest \(String(format: "%.1f", longest))s; screen freezes: \(uiStalls), longest \(String(format: "%.1f", longestUI))s")
-    lines.append("Recovery outcomes: \(counts(recovery))")
-    lines.append("Thermal observations: \(counts(thermals))")
+        lines.append(L("daily.memory", ["first": .count(Int(first)), "last": .count(Int(last)), "peak": .count(Int(high)), "count": .count(memories.count)]))
+    } else { lines.append(L("daily.noMemory")) }
+    lines.append(L("daily.pressure", ["peak": pressures.max().map { .count($0) } ?? .phrase(Phrase("daily.unavailable")), "growth": .count(growth)]))
+    lines.append(L("daily.stalls", ["stalls": .count(stalls), "longest": .number(longest, 1), "freezes": .count(uiStalls), "longestFreeze": .number(longestUI, 1)]))
+    lines.append(L("daily.recovery", ["counts": counts(recovery, "recovery.result.")]))
+    lines.append(L("daily.thermal", ["counts": counts(thermals, "thermal.")]))
     try write(Data((lines.joined(separator: "\n") + "\n").utf8), to: state.appendingPathComponent("daily.txt"))
 
     // Keep the current local day and the preceding 29 days. Unknown files are untouched.
