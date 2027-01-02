@@ -1,5 +1,6 @@
 import Foundation
 import MachO
+import os
 
 // The user's choice. The sampler reads the same file for its notifications and the daily report.
 enum Language: String, CaseIterable {
@@ -48,7 +49,12 @@ struct Catalog {
         (locale, self.entries) = (language.locale, entries)
     }
 
-    static var current = Catalog(.el)
+    // The language changes on the main thread while the log may be read on another.
+    private static let shared = OSAllocatedUnfairLock(uncheckedState: Catalog(.el))
+    static var current: Catalog {
+        get { shared.withLockUnchecked { $0 } }
+        set { shared.withLockUnchecked { $0 = newValue } }
+    }
     // Tests replace this with a failure. The app shows the key, so a gap is visible instead of blank.
     static var missing: (String) -> Void = { fputs("Missing text: \($0)\n", stderr) }
 }
