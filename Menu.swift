@@ -230,6 +230,15 @@ func selfTest() {
     expect(twice.samples.count == 1, "samples in the repeated hour")
     let odd = Timeline(log: "2026-01-02 11:50:00 ALERT Stopped Clock (PID 7) has used 95% CPU for about 15 minutes | alert.cpu | name=Stopped Clock | pid=7 | cpu=95% | minutes=15\n2026-01-02 11:51:00 ALERT a | alert.report | b has used 9% CPU | alert.cpu | name=a   b | pid=8 | cpu=95% | minutes=15", now: date)
     expect(odd.incidents.map(\.kind) == [.cpu, .cpu], "odd process names keep their alerts")
+    let kinds = Timeline(log: """
+    2026-01-02 11:40:00 ALERT Memory pressure is high (level 2). Largest: Example 9.0 GB | alert.memory | level=2 | top=Example 9.0 GB
+    2026-01-02 11:41:00 ALERT Mac thermal pressure is serious. Performance may be limited. | alert.thermal.serious
+    2026-01-02 11:42:00 ALERT Only 12 GB free on the startup disk | alert.disk | free=12
+    2026-01-02 11:43:00 ALERT Check DiagnosticReports for a new hang, panic or memory report | alert.report
+    2026-01-02 11:44:00 ALERT fseventsd is using 900 MB. Busy for 0 minutes. | alert.fseventsd | memory=900 | minutes=0
+    2026-01-02 11:45:00 ALERT Requested shutdown of idle development server PID 5 | alert.server | pid=5
+    """, now: date)
+    expect(kinds.incidents.map(\.kind) == [.other, .report, .disk, .heat, .memory], "every alert is listed, except those with their own log line")
     let growthLog = """
     2026-01-02 11:51:00 GROWTH 501 Example +696 MiB RSS across 3 increases
     2026-01-02 11:53:00 GROWTH 502 Example 2 +519 MiB RSS across 3 increases
