@@ -4,7 +4,11 @@ permissions:
   contents: read
 jobs:
   test:
-    runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v6
@@ -18,7 +22,7 @@ jobs:
     needs: test
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     concurrency: perfwatch-macos-release
-    runs-on: macos-15
+    runs-on: macos-26  # its SDK decides how macOS draws the controls
     timeout-minutes: 15
     permissions:
       contents: write

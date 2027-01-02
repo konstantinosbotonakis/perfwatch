@@ -38,6 +38,10 @@ PY
 for exe in "$resources"/{perfwatch-menu,perfwatch-uiprobe} "$app/Contents/MacOS/Perfwatch"; do
   archs=$(lipo -archs "$exe")
   [[ $archs == "arm64 x86_64" || $archs == "x86_64 arm64" ]] || exit 1
+  # An older SDK gives the app the controls and background of macOS 15.
+  for sdk in $(vtool -show-build "$exe" | awk '$1 == "sdk" {print int($2)}'); do
+    (( sdk >= 26 )) || { print -u2 "Built with the macOS $sdk SDK. Use 26 or later."; exit 1 }
+  done
   codesign --force --sign - --timestamp=none "$exe"
 done
 codesign --force --sign - --timestamp=none "$app"
