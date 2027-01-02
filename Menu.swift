@@ -124,6 +124,9 @@ func selfTest() {
         try PropertyListEncoder().encode(["PROTECTED_CONTAINERS": ["db"]]).write(to: config)
         expect((try? checkProtection(process: "vm", rows: [web,db], target: web, config: config)) == nil, "protected sibling")
         expect((try? checkProtection(process: "vm", rows: [db], target: nil, config: config)) == nil, "protected VM")
+        let stopped = Container("\(String(repeating: "b", count: 64))|db|exited|demo|postgres"[...])!
+        expect((try? checkProtection(process: "vm", rows: [web,stopped], target: nil, config: config)) == nil, "a stopped protected container protects its running group from a VM restart")
+        expect((try? checkProtection(process: "vm", rows: [stopped], target: nil, config: config)) != nil, "a VM restart interrupts nothing that is stopped")
         try checkProtection(process: "vm", rows: [web], target: web, config: config)
         for name in ["last-success", "ui-alive", "heartbeat-alive"] {
             let url = root.appendingPathComponent(name)

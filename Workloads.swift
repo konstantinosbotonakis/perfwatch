@@ -103,8 +103,7 @@ enum Engine: Equatable {
 
     func apply(_ action: Action, to target: Container?, identity: GrowthIdentity) throws {
         guard GrowthIdentity.current(identity.pid) == identity, Engine.detect(identity.pid) == self else { throw WorkloadError.changed }
-        // A stopped container still protects its Compose group, but a VM restart does not interrupt it.
-        let rows = target == nil ? try list() : try all()
+        let rows = try all()
         guard target.map(rows.contains) ?? (action == .restart) else { throw WorkloadError.changed }
         if action != .unpause {
             try checkProtection(process: "com.apple.Virtualization.VirtualMachine", rows: rows, target: target)
@@ -120,6 +119,8 @@ enum Engine: Equatable {
     }
 }
 
+// Without a target, as in a VM restart, everything that is not stopped is interrupted.
+// A protected container covers its Compose group, even while that container is stopped.
 func checkProtection(process: String, rows: [Container], target: Container?, config: URL = Updater.state.appendingPathComponent("config.plist")) throws {
     var settings = [String: [String]]()
     if FileManager.default.fileExists(atPath: config.path) {
@@ -132,7 +133,8 @@ func checkProtection(process: String, rows: [Container], target: Container?, con
     }
     let protected = rows.filter { settings["PROTECTED_CONTAINERS"]?.contains($0.name) == true ||
         settings["PROTECTED_PROJECTS"]?.contains($0.project) == true }
+    let interrupted = target.map { [$0] } ?? Engine.active(rows)
     guard settings["PROTECTED_PROCESSES"]?.contains(process) != true,
-          !protected.contains(where: { target == nil || target == $0 || (!$0.project.isEmpty && target?.project == $0.project) })
+          !protected.contains(where: { row in interrupted.contains { $0 == row || (!row.project.isEmpty && $0.project == row.project) } })
     else { throw WorkloadError.protected }
 }
