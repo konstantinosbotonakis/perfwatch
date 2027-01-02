@@ -73,6 +73,14 @@ MOCK
   grep -q 'eproperty' "$HOME/shown" || fail "no notification for a name that starts with a dash"
   [[ $(grep -c 'ALERT' "$log") == 1 ]] || fail "the alert is not one line"
 }
+separators_in_names() {
+  # One field and one entry per process, whatever it is called.
+  print -r -- $'12345 30.0 a | pressure 4\n12346 20.0 b, c 99.0%, d\n12347 10.0 node' > "$HOME/processes"
+  run || fail "separators in a name stopped the sampler"
+  local line=$(grep ' load ' "$log")
+  [[ $(grep -o ' | pressure ' <<< "$line" | wc -l) -eq 1 ]] || fail "a name added a field: $line"
+  [[ ${line##*| top: } == 'a   pressure 4 30.0%, b  c 99.0%  d 20.0%, node 10.0%' ]] || fail "a name added an entry: $line"
+}
 hung_helper() {
   touch "$HOME/hang"
   # Several busy processes, so that each one needs its own lookup.
@@ -102,7 +110,7 @@ single_stall() {
   [[ $(grep -c ' STALL ' "$log") == 1 ]] || fail "one freeze logged $(grep -c ' STALL ' "$log") times"
 }
 
-cases=(damaged_state damaged_config split_letter quiet_repeats hostile_name hung_helper single_stall)
+cases=(damaged_state damaged_config split_letter quiet_repeats hostile_name separators_in_names hung_helper single_stall)
 pids=()
 for name in $cases; do
   (

@@ -71,11 +71,12 @@ while IFS=$'\t' read -r key value; do
 done <<< "$config"
 export GROWTH_MB
 
+# Process and folder names are untrusted text. Keep them on one line and inside their own field.
+unsafe=$'[\x01-\x1f\x7f|]'
+
 # notify <key> <cooldown> <English log sentence> <text key> [name=value ...]
 # The log keeps the English sentence. The fields after it carry the same facts for any language.
 notify() {
-  # Process names are untrusted text. Keep them on one line and inside their own field.
-  local unsafe=$'[\x01-\x1f\x7f|]'
   local key=$1 cooldown=$2 message=${3//$~unsafe/ } text
   shift 3
   local -a say=("${@//$~unsafe/ }")
@@ -123,7 +124,8 @@ process_sample() {
     [[ -n $pid ]] || continue
     name=${vm_names[$pid]:-$name}
     process_lines+="$pid $cpu $name"$'\n'
-    (( ++count <= 3 )) && top_three+="$name $cpu%, "
+    # A comma would start the next entry. Recovery still compares the real name above.
+    (( ++count <= 3 )) && top_three+="${${name//$~unsafe/ }//,/ } $cpu%, "
   done <<< "$rows"
   process_lines=${process_lines%$'\n'}
 }
@@ -227,7 +229,7 @@ for detail in ${(f)details}; do
         detail=${detail/com.apple.Virtualization.VirtualMachine/${vm_names[$target]}}
       fi
       cwd=$(lsof -a -p "$target" -d cwd -Fn 2>/dev/null | awk '/^n/ {sub(/^n/,""); sub(/.*\//,""); print; exit}')
-      [[ -n $cwd && $cwd != ${HOME:t} ]] && detail+=" | directory: $cwd"
+      [[ -n $cwd && $cwd != ${HOME:t} ]] && detail+=" | directory: ${cwd//$~unsafe/ }"
       if [[ $kind == GROWTH && $detail != *" | muted"* ]]; then
         notify "growth-$target" $ALERT_COOLDOWN_SEC "Sustained memory growth in PID $target. Check the local Perfwatch log." alert.growth "pid=$target"
         (( notified )) && new_trouble=1
